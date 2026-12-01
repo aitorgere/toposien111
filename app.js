@@ -323,6 +323,9 @@ function applyPermissions() {
   }
   document.querySelectorAll('.adm').forEach(e => e.hidden = !esAdmin());
   document.querySelectorAll('.mando').forEach(e => e.hidden = !esMando());
+  $('tabPer').hidden = !op.id;
+  if (!op.id && !$('panel').hidden && !$('tPer').hidden) openPanel('tOp');
+  actualizarShareBar();
   document.querySelectorAll('.editor').forEach(e => e.hidden = !puedeEditar());
   ['opNombre', 'opTipo', 'opFecha', 'opNotas'].forEach(id => $(id).disabled = !esAdmin());
   $('btnGuardar').hidden = op.id ? !puedeEditar() : !esAdmin();
@@ -847,6 +850,7 @@ function abrir(id, silent) {
     const vista = d.vista; delete d.vista;
     if (pending) pending = null;
     drawn.clearLayers(); propGroup.clearLayers(); propSig = ''; propIdsVistos = null;
+    if (d.id !== op.id && (d.id || id) !== op.id) renderPosiciones([]);
     if (!silent) map.closePopup();
     op = Object.assign(nuevaOp(), d, { id: d.id || id });
     writeForm();
@@ -880,6 +884,7 @@ async function irALibre() {
   drawn.clearLayers(); propGroup.clearLayers(); map.closePopup(); propSig = ''; propIdsVistos = null; pending = null;
   Object.values(capaLayers).forEach(g => map.removeLayer(g));
   op = nuevaOp();
+  renderPosiciones([]);
   let d = await DB.get(libreKey());
   const viejo = ME && lsGet('gis_libre_' + ME.usuario);   // migración desde la v2
   if (!d && viejo) {
@@ -1048,19 +1053,30 @@ function onFix(p) {
       .on('click', () => L.popup().setLatLng(me.getLatLng()).setContent(`<div class="pop"><b>Mi posición</b><table>${coordTable(me.getLatLng())}</table></div>`).openOn(map));
   } else { me.setLatLng(ll); meAcc.setLatLng(ll).setRadius(acc); }
   if (centrarAlFix) { map.setView(ll, Math.max(map.getZoom(), 15)); centrarAlFix = false; }
-  if (ME && ME.ubicacion) {
-    $('shareBar').classList.remove('err');
-    $('shareBar').textContent = '📡 Compartiendo tu ubicación con el jefe de sección mientras la app esté abierta';
+  gpsError = false;
+  actualizarShareBar();
+  if (ME && ME.ubicacion && op.id) {
     const now = Date.now();
-    if (!lastSent || now - lastSent.t > 60000 || ll.distanceTo(lastSent.ll) > 25) {
-      pendingPos = { lat: ll.lat, lon: ll.lng, acc: Math.round(acc), t: p.timestamp || now };
-      lastSent = { ll, t: now };
+    if (!lastSent || lastSent.op !== op.id || now - lastSent.t > 60000 || ll.distanceTo(lastSent.ll) > 25) {
+      pendingPos = { lat: ll.lat, lon: ll.lng, acc: Math.round(acc), t: p.timestamp || now, opId: op.id };
+      lastSent = { ll, t: now, op: op.id };
       doSync();
     }
   }
 }
+let gpsError = false;
+function actualizarShareBar() {
+  const bar = $('shareBar');
+  if (!ME || !ME.ubicacion) { bar.hidden = true; return; }
+  bar.hidden = false;
+  if (gpsError) return;
+  bar.classList.toggle('err', false);
+  bar.classList.toggle('pausa', !op.id);
+  bar.textContent = op.id ? `📡 Compartiendo tu ubicación en «${op.nombre || 'la operación'}» mientras la app esté abierta`
+    : '⏸ Ubicación en pausa: solo se comparte dentro de una operación';
+}
 function onFixErr(e) {
-  if (ME && ME.ubicacion) { $('shareBar').classList.add('err'); $('shareBar').textContent = '⚠ No se puede obtener tu ubicación (' + e.message + '). Permite la ubicación para esta página.'; }
+  if (ME && ME.ubicacion) { gpsError = true; $('shareBar').classList.add('err'); $('shareBar').textContent = '⚠ No se puede obtener tu ubicación (' + e.message + '). Permite la ubicación para esta página.'; }
   if (centrarAlFix) { toast('Ubicación no disponible: ' + e.message, 5000); centrarAlFix = false; }
 }
 $('btnLocate').onclick = () => { if (myPos) map.setView(myPos, Math.max(map.getZoom(), 15)); else { centrarAlFix = true; toast('Buscando posición…'); } startWatch(); };
@@ -1069,6 +1085,7 @@ $('btnLocate').onclick = () => { if (myPos) map.setView(myPos, Math.max(map.getZ
 let posData = [], posAhora = Date.now(), posSkew = 0;   // posSkew: hora servidor − hora móvil
 function iniciales(n) { return n.replace(/^(tte|tcol|cap|sgto|sgt|cbo|cabo|sdo|cb1|cbo1|brig|alf)\.?\s+/i, '').split(/\s+/).map(w => w[0] || '').join('').slice(0, 2).toUpperCase(); }
 function renderPosiciones(list, ahora) {
+  if (!op.id) list = [];   // fuera de una operación no se muestra a nadie
   if (ahora) posSkew = ahora - Date.now();
   posData = list; posAhora = Date.now() + posSkew;
   posGroup.clearLayers();
@@ -1115,6 +1132,7 @@ async function doSync() {
     }
     if (r.aportaciones) renderAportaciones(r.aportaciones);
     if (r.posiciones) renderPosiciones(r.posiciones, r.ahora);
+    else if (posData.length) renderPosiciones([], r.ahora);
     if (r.activa !== ACTIVA) {
       ACTIVA = r.activa; refreshTitle();
       if (ACTIVA && ACTIVA !== op.id && !isDirty && !pending && $('modal').hidden && !esAdmin()) { await abrir(ACTIVA); toast('Se ha activado una operación nueva'); }
@@ -1141,8 +1159,9 @@ async function entrar(r) {
   $('login').hidden = true;
   $('meTxt').textContent = `${ME.nombre} (${ME.rol})`;
   if (LIBRO_URL) $('lnkUsuarios').href = LIBRO_URL;
-  if (esMando()) { layersCtl.addOverlay(posGroup, 'Personal (ubicación)'); posGroup.addTo(map); }
-  if (ME.ubicacion) { $('shareBar').hidden = false; $('shareBar').textContent = '📡 Activando el envío de tu ubicación…'; startWatch(); }
+  layersCtl.addOverlay(posGroup, 'Personal (ubicación)'); posGroup.addTo(map);
+  if (ME.ubicacion) startWatch();
+  actualizarShareBar();
   const inicial = ACTIVA || lsGet('gis_ultima');
   applyPermissions(); renderList(); writeForm();
   if (inicial) abrir(inicial).then(() => { if (!op.id) irALibre(); });
@@ -1179,7 +1198,7 @@ $('lOk').onclick = () => {
 
 /* ===================== Panel ===================== */
 function openPanel(tab) {
-  $('panel').hidden = false;
+  $('panel').hidden = false; $('btnMenu').textContent = '✕';
   document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
   document.querySelectorAll('.tab').forEach(t => t.hidden = t.id !== tab);
   if (tab === 'tAbrir') listarOps();
@@ -1187,7 +1206,10 @@ function openPanel(tab) {
   if (tab === 'tCapas') renderCapList();
   if (tab === 'tPer') renderPersonal();
 }
-$('btnMenu').onclick = () => { $('panel').hidden ? openPanel('tOp') : ($('panel').hidden = true); };
+function cerrarPanel() { $('panel').hidden = true; $('btnMenu').textContent = '☰'; }
+$('btnMenu').onclick = () => { $('panel').hidden ? openPanel('tOp') : cerrarPanel(); };
+$('btnCerrarPanel').onclick = cerrarPanel;
+new MutationObserver(() => { if ($('panel').hidden) $('btnMenu').textContent = '☰'; }).observe($('panel'), { attributes: true, attributeFilter: ['hidden'] });
 document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => openPanel(b.dataset.tab));
 $('btnGuardar').onclick = () => guardar().catch(() => {});
 $('btnNueva').onclick = nueva;

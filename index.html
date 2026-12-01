@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>GIS SIEN 111</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#1f2d1f">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="GIS SIEN">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="icon" href="icon-192.png">
+<script>if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(function (e) { console.warn('SW', e); });</script>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="https://unpkg.com/@geoman-io/leaflet-geoman-free@2/dist/leaflet-geoman.css">
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/@geoman-io/leaflet-geoman-free@2/dist/leaflet-geoman.js"></script>
+<script src="https://unpkg.com/jszip@3.10.1/dist/jszip.min.js"></script>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; font-family: -apple-system, system-ui, Segoe UI, Roboto, sans-serif; font-size: 15px; }
+  [hidden] { display: none !important; }
+  #map { position: absolute; top: 48px; left: 0; right: 0; bottom: 0; }
+  #topbar { position: absolute; top: 0; left: 0; right: 0; height: 48px; z-index: 1000; display: flex; align-items: center; gap: 6px;
+    padding: 0 8px; background: #1f2d1f; color: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.4); }
+  #topbar button { background: transparent; border: 0; color: #fff; font-size: 22px; width: 40px; height: 40px; cursor: pointer; border-radius: 6px; }
+  #topbar button:active { background: rgba(255,255,255,.15); }
+  #opTitle { flex: 1; min-width: 0; line-height: 1.15; }
+  #opName { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
+  #opMode { font-size: 11px; opacity: .8; }
+  #dirty { color: #fbbf24; margin-left: 4px; }
+  #net { font-size: 11px; color: #fbbf24; margin-left: 6px; font-weight: 600; }
+  #topbar { padding-top: env(safe-area-inset-top); height: calc(48px + env(safe-area-inset-top)); }
+  #map, #panel, #shareBar { top: calc(48px + env(safe-area-inset-top)); }
+  #cross { top: calc(50% + 24px + env(safe-area-inset-top) / 2); }
+  #shareBar { position: absolute; top: 48px; left: 0; right: 0; z-index: 950; background: #065f46; color: #fff; font-size: 12px; padding: 4px 10px; text-align: center; }
+  #shareBar.err { background: #b45309; }
+  #cross { position: absolute; left: 50%; top: calc(50% + 24px); width: 22px; height: 22px; margin: -11px 0 0 -11px; z-index: 900; pointer-events: none; }
+  #cross:before, #cross:after { content: ''; position: absolute; background: #e11d48; }
+  #cross:before { left: 10px; top: 0; width: 2px; height: 22px; }
+  #cross:after { top: 10px; left: 0; height: 2px; width: 22px; }
+  #coords { position: absolute; bottom: 18px; left: 8px; z-index: 1000; background: rgba(255,255,255,.92); padding: 5px 9px; border-radius: 6px;
+    font: 12px/1.35 ui-monospace, Menlo, monospace; box-shadow: 0 1px 4px rgba(0,0,0,.3); cursor: pointer; }
+  #coords b { font-family: -apple-system, system-ui, sans-serif; }
+  #panel { position: absolute; top: 48px; left: 0; bottom: 0; width: min(390px, 94vw); z-index: 1100; background: #fff; box-shadow: 2px 0 10px rgba(0,0,0,.35);
+    display: flex; flex-direction: column; }
+  .tabs { display: flex; border-bottom: 1px solid #ddd; overflow-x: auto; }
+  .tabs button { flex: 1; padding: 11px 6px; border: 0; background: #f4f4f4; font-weight: 600; font-size: 13px; cursor: pointer; white-space: nowrap; }
+  .tabs button.on { background: #fff; border-bottom: 3px solid #3f6212; }
+  .tab { padding: 12px; overflow-y: auto; flex: 1; }
+  label { display: block; font-size: 13px; color: #444; margin: 10px 0 3px; }
+  input[type=text], input[type=password], input[type=date], select, textarea { width: 100%; padding: 8px; font-size: 16px; border: 1px solid #bbb; border-radius: 6px; }
+  input:disabled, select:disabled, textarea:disabled { background: #f5f5f5; color: #333; }
+  textarea { min-height: 64px; }
+  .chk { display: flex; gap: 8px; align-items: flex-start; margin-top: 12px; font-size: 14px; }
+  .chk label { margin: 0; font-size: 14px; color: #222; }
+  .btn { display: inline-block; padding: 9px 12px; margin: 8px 6px 0 0; border: 0; border-radius: 6px; background: #3f6212; color: #fff; font-size: 14px; cursor: pointer; text-decoration: none; }
+  .btn.sec { background: #e5e7eb; color: #111; }
+  .btn.del { background: #b91c1c; }
+  .btn.sm { padding: 5px 8px; font-size: 13px; margin: 0; }
+  .row { display: flex; align-items: center; gap: 8px; padding: 9px 4px; border-bottom: 1px solid #eee; }
+  .row .t { flex: 1; min-width: 0; cursor: pointer; }
+  .row .t div:first-child { font-weight: 600; }
+  .row small { color: #666; }
+  .sw { width: 14px; height: 14px; border-radius: 3px; flex: none; }
+  .tag { font-size: 11px; background: #fef3c7; color: #92400e; padding: 1px 6px; border-radius: 8px; margin-left: 4px; font-weight: 500; }
+  .tag.g { background: #dcfce7; color: #166534; }
+  .card { background: #f6f8f4; border: 1px solid #dfe6d8; border-radius: 8px; padding: 8px 10px; font-size: 14px; }
+  h4 { margin: 16px 0 4px; }
+  .muted { color: #666; font-size: 13px; }
+  #modal, #login { position: fixed; inset: 0; z-index: 2000; background: rgba(0,0,0,.45); display: flex; align-items: center; justify-content: center; }
+  #login { background: #1f2d1f; z-index: 2500; }
+  .box { background: #fff; border-radius: 10px; padding: 16px; width: min(420px, 94vw); max-height: 88vh; overflow-y: auto; }
+  .box h2, .box h3 { margin: 0 0 6px; }
+  #toast { position: fixed; left: 50%; bottom: 70px; transform: translateX(-50%); background: #111; color: #fff; padding: 9px 14px; border-radius: 8px;
+    z-index: 3000; font-size: 14px; opacity: 0; transition: opacity .25s; pointer-events: none; max-width: 90vw; text-align: center; }
+  #toast.show { opacity: .93; }
+  .mk { height: 28px; border-radius: 14px; color: #fff; font: 700 11px/24px sans-serif; text-align: center; border: 2px solid #fff;
+    box-shadow: 0 1px 4px rgba(0,0,0,.5); white-space: nowrap; }
+  .mk.ghost { opacity: .85; border-style: dashed; }
+  .mk.prop { border: 2px dashed #ea580c; }
+  .per { width: 30px; height: 30px; border-radius: 50% 50% 50% 0; transform: rotate(-45deg); border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,.5); }
+  .per span { display: block; transform: rotate(45deg); color: #fff; font: 700 11px/26px sans-serif; text-align: center; }
+  .lbl { background: rgba(255,255,255,.85); border: 0; box-shadow: none; font-weight: 600; font-size: 12px; padding: 1px 4px; }
+  .lbl:before { display: none; }
+  .pop b { display: block; font-size: 15px; }
+  .pop table { border-collapse: collapse; margin-top: 4px; font-size: 13px; }
+  .pop td { padding: 1px 6px 1px 0; vertical-align: top; }
+  .pop td:first-child { color: #666; }
+  .pop .mono, .mono { font-family: ui-monospace, Menlo, monospace; }
+  .pop .btn { padding: 6px 9px; font-size: 13px; }
+  .desc { max-height: 120px; overflow-y: auto; font-size: 12px; color: #333; white-space: pre-wrap; margin-top: 4px; }
+</style>
+</head>
+<body>
+<div id="topbar">
+  <button id="btnMenu" title="Menú">☰</button>
+  <div id="opTitle"><span id="opName">GIS SIEN 111<span id="dirty" hidden> ●</span></span><span id="opMode"></span><span id="net" hidden></span></div>
+  <button id="btnGoto" title="Ir a coordenada">⌖</button>
+  <button id="btnLocate" title="Mi posición">◎</button>
+</div>
+<div id="shareBar" hidden></div>
+<div id="map"></div>
+<div id="cross"></div>
+<div id="coords" title="Toca para copiar"></div>
+
+<div id="panel" hidden>
+  <div class="tabs">
+    <button data-tab="tOp" class="on">Operación</button>
+    <button data-tab="tEl">Elementos</button>
+    <button data-tab="tCapas">Capas</button>
+    <button data-tab="tPer" class="mando">Personal</button>
+    <button data-tab="tAbrir">Abrir</button>
+  </div>
+
+  <div class="tab" id="tOp">
+    <div class="card"><span id="meTxt"></span> · <a href="#" id="btnSalir">Salir</a>
+      <span class="adm"> · <a href="#" id="lnkUsuarios" target="_blank">Usuarios</a></span></div>
+    <div class="card" id="libreInfo" style="margin-top:10px" hidden><b>Mapa libre</b> (trabajo interno). Puedes dibujar, medir, importar capas y exportar. Se guarda solo en este dispositivo y nadie más lo ve.
+      <span class="adm">Si le pones nombre y pulsas «Guardar como operación», pasa a ser una operación compartida.</span>
+      <br><button class="btn sec sm" id="btnVaciar" style="margin-top:6px">Vaciar mapa libre</button></div>
+    <div id="opCampos">
+    <label>Nombre</label><input type="text" id="opNombre" placeholder="Ej.: IF Valdemorillo – sector norte">
+    <label>Tipo</label>
+    <select id="opTipo">
+      <option>Incendio forestal</option><option>Inundación</option><option>Búsqueda y rescate</option>
+      <option>Nevada / temporal</option><option>Simulacro / ejercicio</option><option>Planeamiento</option><option>Otro</option>
+    </select>
+    <label>Fecha</label><input type="date" id="opFecha">
+    <label>Notas</label><textarea id="opNotas" placeholder="Situación, misión, frecuencias, observaciones…"></textarea>
+    <div class="adm">
+      <label>Quién dibuja en esta operación</label>
+      <select id="opPermiso">
+        <option value="solo_admin">Solo yo dibujo · el resto solo ve</option>
+        <option value="propuestas">El resto puede proponer · yo acepto o rechazo</option>
+        <option value="libre">Todos dibujan directamente</option>
+      </select>
+      <div class="chk"><input type="checkbox" id="opActiva"><label for="opActiva">Operación activa: se abre a todos al entrar</label></div>
+      <div class="chk"><input type="checkbox" id="opBase"><label for="opBase">Capa permanente: sus elementos se ven en todas las operaciones (puntos de agua, helisuperficies…)</label></div>
+    </div>
+    </div>
+    <p class="muted" id="opInfo"></p>
+    <div>
+      <button class="btn" id="btnGuardar">Guardar y publicar</button>
+      <button class="btn sec" id="btnNueva">Ir al mapa libre</button>
+      <button class="btn sec" id="btnRecargar">Recargar</button>
+    </div>
+    <div>
+      <h4>Exportar</h4>
+      <button class="btn sec" id="btnKML">KML (Google Earth)</button>
+      <button class="btn sec" id="btnGeo">GeoJSON</button>
+    </div>
+    <div class="editor">
+      <h4>Importar como dibujos editables</h4>
+      <button class="btn sec" id="btnImport">Importar KML / KMZ / GPX</button>
+      <p class="muted">Para capas de referencia (que no se editan), usa la pestaña Capas.</p>
+    </div>
+    <h4>Sin conexión</h4>
+    <p class="muted">Antes de salir a una zona con mala cobertura: abre la operación y pulsa «Preparar esta operación». Después puedes usar la app sin red; lo que guardes se enviará solo al recuperar cobertura.</p>
+    <button class="btn" id="btnPreparar">Preparar esta operación</button>
+    <button class="btn sec" id="btnDescargar">Descargar mapas de una zona</button>
+    <button class="btn sec" id="btnBorrarMapas">Borrar mapas descargados</button>
+    <p class="muted" id="almacenInfo"></p>
+    <h4>Mapa</h4>
+    <div class="chk"><input type="checkbox" id="chkLabels" checked><label for="chkLabels">Mostrar nombres en el mapa</label></div>
+  </div>
+
+  <div class="tab" id="tEl" hidden><div id="elList"></div></div>
+
+  <div class="tab" id="tCapas" hidden>
+    <div id="capList"></div>
+    <div id="capaAdd">
+      <button class="btn" id="btnCapa">Añadir capa (KML, KMZ, GPX, GeoJSON)</button>
+      <p class="muted" id="capaHelp"></p>
+    </div>
+  </div>
+
+  <div class="tab" id="tPer" hidden>
+    <div id="perList" class="muted">Cargando…</div>
+    <p class="muted">Solo aparece el personal marcado con «Comparte ubicación = SI» en la hoja de usuarios. Su posición se actualiza mientras tiene la app abierta. Gris = sin actualizar en más de 10 min.</p>
+  </div>
+
+  <div class="tab" id="tAbrir" hidden><div id="opList" class="muted">Cargando…</div></div>
+</div>
+
+<div id="login">
+  <div class="box">
+    <h2>GIS SIEN 111</h2>
+    <label>Usuario</label><input type="text" id="lUser" autocapitalize="none" autocomplete="username">
+    <label>PIN</label><input type="password" id="lPin" inputmode="numeric" autocomplete="current-password">
+    <div id="lConfWrap" hidden><label>Repite el PIN</label><input type="password" id="lConf" inputmode="numeric"></div>
+    <button class="btn" id="lOk">Entrar</button>
+    <p class="muted" id="lMsg"></p>
+  </div>
+</div>
+<div id="modal" hidden><div class="box" id="modalBox"></div></div>
+<div id="toast"></div>
+<input type="file" id="fileIn" accept=".kml,.kmz,.gpx,.geojson,.json" hidden>
+
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

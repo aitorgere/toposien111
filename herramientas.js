@@ -40,20 +40,6 @@
   const TACTIL = !!((window.matchMedia && matchMedia('(pointer: coarse)').matches) || L.Browser.mobile);
   const BTN_CRUZ = '<button class="pri cruz" onclick="gisHerr.puntoCruz()">＋ Punto en la cruz</button>';
   const AYUDA_CRUZ = TACTIL ? 'Mueve el mapa hasta poner la cruz roja en el punto y pulsa «＋ Punto»' : 'Haz clic en el mapa (o usa la cruz roja del centro)';
-  // La cruz roja se coloca exactamente en el centro real del mapa (en la app instalada en el móvil,
-  // la barra de estado desplaza el mapa y el CSS dejaba la cruz unos píxeles por encima)
-  function colocarCruz() {
-    const cruz = document.getElementById('cross'); if (!cruz) return;
-    const r = map.getContainer().getBoundingClientRect();
-    cruz.style.position = 'fixed';
-    cruz.style.left = (r.left + r.width / 2) + 'px';
-    cruz.style.top = (r.top + r.height / 2) + 'px';
-  }
-  colocarCruz();
-  map.on('resize', colocarCruz);
-  window.addEventListener('resize', colocarCruz);
-  window.addEventListener('orientationchange', () => setTimeout(colocarCruz, 300));
-  setTimeout(colocarCruz, 500); setTimeout(colocarCruz, 2000);
   const tmp = L.featureGroup().addTo(map);       // vista previa mientras se dibuja
   const medidas = L.featureGroup().addTo(map);   // mediciones (no se guardan nunca)
   let modo = null;

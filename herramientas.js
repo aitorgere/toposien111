@@ -21,6 +21,7 @@
     #herrBar .sub { font-size: 12px; opacity: .85; }
     #herrBar button { margin: 6px 3px 0; padding: 7px 11px; border: 0; border-radius: 7px; font-size: 13px; font-weight: 600; cursor: pointer; background: #e5e7eb; color: #111; }
     #herrBar button.pri { background: #a3e635; }
+    #herrBar button.cruz { font-size: 15px; padding: 10px 16px; }
     #herrBar button:disabled { opacity: .45; }
     .gis-herr .leaflet-interactive { pointer-events: none !important; }
     .gis-herr, .gis-herr .leaflet-grab, .gis-herr .leaflet-interactive { cursor: crosshair !important; }
@@ -35,6 +36,10 @@
   L.DomEvent.disableClickPropagation(bar);
 
   const ROJO = '#e11d48';
+  // En móvil el dedo tapa el punto: se marca con la cruz roja del centro del mapa
+  const TACTIL = !!((window.matchMedia && matchMedia('(pointer: coarse)').matches) || L.Browser.mobile);
+  const BTN_CRUZ = '<button class="pri cruz" onclick="gisHerr.puntoCruz()">＋ Punto en la cruz</button>';
+  const AYUDA_CRUZ = TACTIL ? 'Mueve el mapa hasta poner la cruz roja en el punto y pulsa «＋ Punto»' : 'Haz clic en el mapa (o usa la cruz roja del centro)';
   const tmp = L.featureGroup().addTo(map);       // vista previa mientras se dibuja
   const medidas = L.featureGroup().addTo(map);   // mediciones (no se guardan nunca)
   let modo = null;
@@ -77,9 +82,11 @@
   function cancelarModo() {
     if (!modo) return;
     if (modo === 'mano') finMano(true);
-    map.off('click', clickElipse).off('mousemove', moverElipse).off('click', clickMed).off('mousemove', moverMed);
+    map.off('click', clickElipse).off('mousemove', moverElipse).off('click', clickMed).off('mousemove', moverMed).off('move', centroMovido);
     map.doubleClickZoom.enable();
     map.dragging.enable();
+    map.touchZoom.enable();
+    if (map.tap) map.tap.enable();
     map.getContainer().classList.remove('gis-herr', 'gis-mano');
     tmp.clearLayers();
     if (modo === 'mdist' || modo === 'marea') { if (medLinea && mPts.length < (modo === 'marea' ? 3 : 2)) medidas.removeLayer(medLinea); medVertices.forEach(v => medidas.removeLayer(v)); }
@@ -122,20 +129,25 @@
   function iniciarElipse() {
     activarModo('elipse');
     ePts = [];
-    barra('<div class="res">Elipse</div><div class="sub" id="hTxt">1/3 · Toca el centro</div><button onclick="gisHerr.cancelar()">Cancelar</button>');
-    map.on('click', clickElipse).on('mousemove', moverElipse);
+    barra(`<div class="res">Elipse</div><div class="sub" id="hTxt">1/3 · Marca el centro</div><div class="sub">${AYUDA_CRUZ}</div>${BTN_CRUZ}<button onclick="gisHerr.cancelar()">Cancelar</button>`);
+    map.on('click', clickElipse).on('mousemove', moverElipse).on('move', centroMovido);
   }
   function previaElipse(B) {
     tmp.clearLayers();
     if (ePts.length === 1 && B) L.polyline([ePts[0], B], { color: ROJO, dashArray: '5 5', weight: 2, interactive: false }).addTo(tmp);
     if (ePts.length === 2) L.polygon(elipse(ePts[0], ePts[1], B, map.getZoom()).pts, { color: ROJO, dashArray: '5 5', weight: 2, fillOpacity: .08, interactive: false }).addTo(tmp);
   }
-  function moverElipse(e) { previaElipse(e.latlng); }
+  function moverElipse(e) { if (!TACTIL) previaElipse(e.latlng); }
+  function centroMovido() {
+    if (!TACTIL) return;
+    if (modo === 'elipse') previaElipse(map.getCenter());
+    else if (modo === 'mdist' || modo === 'marea') pintarMed(map.getCenter());
+  }
   function clickElipse(e) {
     ePts.push(e.latlng);
     const t = document.getElementById('hTxt');
-    if (ePts.length === 1) { t.textContent = '2/3 · Toca el extremo del eje largo'; previaElipse(null); }
-    else if (ePts.length === 2) { t.textContent = '3/3 · Toca para fijar la anchura'; previaElipse(null); }
+    if (ePts.length === 1) { t.textContent = '2/3 · Marca el extremo del eje largo'; previaElipse(TACTIL ? map.getCenter() : null); }
+    else if (ePts.length === 2) { t.textContent = '3/3 · Marca hasta dónde llega la anchura'; previaElipse(TACTIL ? map.getCenter() : null); }
     else {
       const r = elipse(ePts[0], ePts[1], ePts[2], map.getZoom());
       cancelarModo();
@@ -153,25 +165,50 @@
   function iniciarMano() {
     activarModo('mano');
     map.dragging.disable();
+    map.touchZoom.disable();
+    if (map.tap) map.tap.disable();
     cont.classList.add('gis-mano');
-    barra('<div class="res">Mano alzada</div><div class="sub">Dibuja arrastrando el dedo. Si acabas cerca del punto de inicio, se cierra como área.</div><button onclick="gisHerr.cancelar()">Cancelar</button>');
+    barra('<div class="res">Mano alzada</div><div class="sub">Dibuja arrastrando el dedo (el mapa queda quieto). Si acabas cerca del punto de inicio, se cierra como área.</div><button onclick="gisHerr.cancelar()">Cancelar</button>');
   }
   function enControl(t) { return t && t.closest && t.closest('.leaflet-control, #herrBar, #panel, #topbar, #modal'); }
-  cont.addEventListener('pointerdown', e => {
-    if (modo !== 'mano' || enControl(e.target) || (e.button && e.button !== 0)) return;
-    e.preventDefault(); e.stopPropagation();
-    trazo = [map.mouseEventToLatLng(e)];
+  function empezarTrazo(ll) {
+    trazo = [ll];
     tmp.clearLayers();
-    trazoPrev = L.polyline(trazo, { color: ROJO, weight: 3, interactive: false }).addTo(tmp);
+    trazoPrev = L.polyline(trazo, { color: ROJO, weight: 4, interactive: false }).addTo(tmp);
+  }
+  function seguirTrazo(ll) {
+    const ult = trazo[trazo.length - 1];
+    if (map.latLngToContainerPoint(ll).distanceTo(map.latLngToContainerPoint(ult)) >= 3) { trazo.push(ll); trazoPrev.setLatLngs(trazo); }
+  }
+  // Dedo (móvil y tableta): eventos táctiles, que el navegador no convierte en desplazamiento del mapa
+  const opt = { capture: true, passive: false };
+  cont.addEventListener('touchstart', e => {
+    if (modo !== 'mano' || enControl(e.target)) return;
+    e.preventDefault(); e.stopPropagation();
+    if (e.touches.length === 1) empezarTrazo(map.mouseEventToLatLng(e.touches[0]));
+  }, opt);
+  cont.addEventListener('touchmove', e => {
+    if (modo !== 'mano') return;
+    e.preventDefault(); e.stopPropagation();
+    if (trazo && e.touches.length === 1) seguirTrazo(map.mouseEventToLatLng(e.touches[0]));
+  }, opt);
+  const finTactil = e => { if (modo === 'mano' && trazo) { e.preventDefault(); e.stopPropagation(); finMano(false); } };
+  cont.addEventListener('touchend', finTactil, opt);
+  cont.addEventListener('touchcancel', finTactil, opt);
+  // Ratón y lápiz
+  const tactil = e => e.pointerType === 'touch';
+  cont.addEventListener('pointerdown', e => {
+    if (modo !== 'mano' || tactil(e) || enControl(e.target) || (e.button && e.button !== 0)) return;
+    e.preventDefault(); e.stopPropagation();
+    empezarTrazo(map.mouseEventToLatLng(e));
     try { cont.setPointerCapture(e.pointerId); } catch (err) {}
   }, true);
   cont.addEventListener('pointermove', e => {
-    if (modo !== 'mano' || !trazo) return;
+    if (modo !== 'mano' || !trazo || tactil(e)) return;
     e.preventDefault();
-    const ll = map.mouseEventToLatLng(e), ult = trazo[trazo.length - 1];
-    if (map.latLngToContainerPoint(ll).distanceTo(map.latLngToContainerPoint(ult)) >= 3) { trazo.push(ll); trazoPrev.setLatLngs(trazo); }
+    seguirTrazo(map.mouseEventToLatLng(e));
   }, true);
-  const soltar = e => { if (modo === 'mano' && trazo) { e.preventDefault(); finMano(false); } };
+  const soltar = e => { if (modo === 'mano' && trazo && !tactil(e)) { e.preventDefault(); finMano(false); } };
   cont.addEventListener('pointerup', soltar, true);
   cont.addEventListener('pointercancel', soltar, true);
   function finMano(cancelado) {
@@ -195,15 +232,15 @@
     activarModo(tipo);
     mPts = []; medVertices = [];
     medLinea = (tipo === 'marea' ? L.polygon([], estiloMed) : L.polyline([], estiloMed)).addTo(medidas);
-    map.on('click', clickMed).on('mousemove', moverMed);
-    pintarMed();
+    map.on('click', clickMed).on('mousemove', moverMed).on('move', centroMovido);
+    pintarMed(TACTIL ? map.getCenter() : null);
   }
   function clickMed(e) {
     mPts.push(e.latlng);
-    medVertices.push(L.circleMarker(e.latlng, { radius: 4, color: '#fff', weight: 1.5, fillColor: ROJO, fillOpacity: 1, interactive: false, pmIgnore: true }).addTo(medidas));
-    pintarMed();
+    medVertices.push(L.circleMarker(e.latlng, { radius: TACTIL ? 6 : 4, color: '#fff', weight: 1.5, fillColor: ROJO, fillOpacity: 1, interactive: false, pmIgnore: true }).addTo(medidas));
+    pintarMed(TACTIL ? map.getCenter() : null);
   }
-  function moverMed(e) { pintarMed(e.latlng); }
+  function moverMed(e) { if (!TACTIL) pintarMed(e.latlng); }
   function textoMed(pts, tipo) {
     if (tipo === 'mdist') {
       if (pts.length < 2) return null;
@@ -215,12 +252,13 @@
   }
   function pintarMed(cursor) {
     if (!modo || (modo !== 'mdist' && modo !== 'marea')) return;
-    const pts = cursor && mPts.length ? mPts.concat([cursor]) : mPts;
+    const pts = cursor && mPts.length && cursor.distanceTo(mPts[mPts.length - 1]) > 0.5 ? mPts.concat([cursor]) : mPts;
     medLinea.setLatLngs(pts);
     const t = textoMed(pts, modo), min = modo === 'mdist' ? 2 : 3;
     const titulo = modo === 'mdist' ? 'Medir distancia' : 'Medir área';
-    const ayuda = !mPts.length ? 'Toca el primer punto' : mPts.length < min ? 'Toca el siguiente punto' : 'Sigue tocando o pulsa Terminar';
+    const ayuda = !mPts.length ? 'Marca el primer punto' : mPts.length < min ? 'Marca el siguiente punto' : 'Sigue marcando o pulsa Terminar';
     barra(`<div class="sub">${titulo}</div><div class="res">${t ? t.res : '—'}</div><div class="sub">${t && t.sub ? t.sub + ' · ' : ''}${ayuda}</div>
+      ${mPts.length ? '' : `<div class="sub">${AYUDA_CRUZ}</div>`}${BTN_CRUZ}<br>
       <button onclick="gisHerr.deshacer()" ${mPts.length ? '' : 'disabled'}>Deshacer</button>
       <button class="pri" onclick="gisHerr.terminar()" ${mPts.length >= min ? '' : 'disabled'}>Terminar</button>
       <button onclick="gisHerr.cerrarMedidas()">Cerrar</button>`);
@@ -228,7 +266,7 @@
   function deshacer() {
     if (!mPts.length) return;
     mPts.pop(); const v = medVertices.pop(); if (v) medidas.removeLayer(v);
-    pintarMed();
+    pintarMed(TACTIL ? map.getCenter() : null);
   }
   function terminarMed() {
     const tipo = modo, pts = mPts.slice(), linea = medLinea, t = textoMed(pts, tipo);
@@ -236,7 +274,7 @@
     linea.setLatLngs(pts);
     const donde = tipo === 'marea' ? linea.getBounds().getCenter() : pts[pts.length - 1];
     L.tooltip({ permanent: true, direction: 'top', className: 'med-tip', offset: [0, -6] }).setLatLng(donde).setContent(t.res).addTo(medidas);
-    map.off('click', clickMed).off('mousemove', moverMed);
+    map.off('click', clickMed).off('mousemove', moverMed).off('move', centroMovido);
     medLinea = null; medVertices = []; mPts = [];
     modo = null;
     map.doubleClickZoom.enable();
@@ -247,7 +285,13 @@
   }
   function cerrarMedidas() { cancelarModo(); medidas.clearLayers(); bar.hidden = true; }
 
+  function puntoCruz() {
+    const ll = map.getCenter();
+    if (modo === 'elipse') clickElipse({ latlng: ll });
+    else if (modo === 'mdist' || modo === 'marea') clickMed({ latlng: ll });
+  }
   window.gisHerr = {
+    puntoCruz,
     cancelar: () => { cancelarModo(); barraResto(); },
     medir: iniciarMedida, deshacer, terminar: terminarMed, cerrarMedidas
   };

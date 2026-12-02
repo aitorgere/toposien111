@@ -1,8 +1,8 @@
 /* GIS SIEN 111 — service worker: app y mapas disponibles sin conexión.
    Al cambiar cualquier archivo de la app, sube VERSION para que los móviles se actualicen. */
-const VERSION = 'gis-app-v3.1.0';
+const VERSION = 'gis-app-v3.2.0';
 const TILE_CACHE = 'gis-tiles';
-const SHELL = ['./', './index.html', './app.js', './config.js', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
+const SHELL = ['./', './index.html', './app.js', './herramientas.js', './config.js', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 const CDN = [
   'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css',
   'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js',
@@ -67,7 +67,7 @@ self.addEventListener('fetch', e => {
   if (req.mode === 'navigate') {                         // abrir la app: red si hay, si no la copia guardada
     e.respondWith((async () => {
       try {
-        const r = await fetch(req);
+        const r = await fetch(req, { cache: 'no-cache' });
         const c = await caches.open(VERSION); c.put('./index.html', r.clone()).catch(() => {});
         return r;
       } catch (err) {
@@ -77,7 +77,24 @@ self.addEventListener('fetch', e => {
     return;
   }
 
-  // Archivos de la app y librerías: copia guardada al momento y actualización en segundo plano
+  // Archivos propios de la app: primero la red (así nunca se mezclan versiones); sin red, la copia guardada
+  if (url.origin === self.location.origin) {
+    e.respondWith((async () => {
+      const c = await caches.open(VERSION);
+      try {
+        const ctrl = new AbortController(), t = setTimeout(() => ctrl.abort(), 5000);
+        const r = await fetch(req, { cache: 'no-cache', signal: ctrl.signal });
+        clearTimeout(t);
+        if (r.ok) c.put(req, r.clone()).catch(() => {});
+        return r;
+      } catch (err) {
+        return (await c.match(req, { ignoreSearch: true })) || new Response('', { status: 504 });
+      }
+    })());
+    return;
+  }
+
+  // Librerías externas: copia guardada al momento y actualización en segundo plano
   e.respondWith((async () => {
     const c = await caches.open(VERSION);
     const hit = await c.match(req, { ignoreSearch: url.origin === self.location.origin });

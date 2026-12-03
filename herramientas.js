@@ -40,6 +40,20 @@
   const TACTIL = !!((window.matchMedia && matchMedia('(pointer: coarse)').matches) || L.Browser.mobile);
   const BTN_CRUZ = '<button class="pri cruz" onclick="gisHerr.puntoCruz()">＋ Punto en la cruz</button>';
   const AYUDA_CRUZ = TACTIL ? 'Mueve el mapa hasta poner la cruz roja en el punto y pulsa «＋ Punto»' : 'Haz clic en el mapa (o usa la cruz roja del centro)';
+  // La cruz roja se coloca exactamente en el centro real del mapa (en la app instalada en el móvil,
+  // la barra de estado desplaza el mapa y el CSS dejaba la cruz unos píxeles por encima)
+  function colocarCruz() {
+    const cruz = document.getElementById('cross'); if (!cruz) return;
+    const r = map.getContainer().getBoundingClientRect();
+    cruz.style.position = 'fixed';
+    cruz.style.left = (r.left + r.width / 2) + 'px';
+    cruz.style.top = (r.top + r.height / 2) + 'px';
+  }
+  colocarCruz();
+  map.on('resize', colocarCruz);
+  window.addEventListener('resize', colocarCruz);
+  window.addEventListener('orientationchange', () => setTimeout(colocarCruz, 300));
+  setTimeout(colocarCruz, 500); setTimeout(colocarCruz, 2000);
   const tmp = L.featureGroup().addTo(map);       // vista previa mientras se dibuja
   const medidas = L.featureGroup().addTo(map);   // mediciones (no se guardan nunca)
   let modo = null;
@@ -104,7 +118,7 @@
   function alCrear(l, shape) {
     let nota = '';
     if (shape === 'Circle' && l instanceof L.Circle) {
-      [drawn, propGroup].forEach(g => g.hasLayer(l) && g.removeLayer(l));
+      [drawn, propGroup, borrGroup].forEach(g => g.hasLayer(l) && g.removeLayer(l));
       map.removeLayer(l);
       const r = circuloAPoligono(l); l = r.poly; nota = r.nota;
     }
@@ -112,12 +126,12 @@
     if (puedeEditar()) {
       if (!drawn.hasLayer(l)) drawn.addLayer(l);
       prepareLayer(l, 'main'); pending = l; featureForm(l, true, false);
-    } else if (puedeProponer()) {
-      if (drawn.hasLayer(l)) drawn.removeLayer(l);
-      if (!propGroup.hasLayer(l)) propGroup.addLayer(l);
-      prepareLayer(l, 'prop'); pending = l; featureForm(l, true, true);
-    } else {
+    } else if (puedeProponer()) {   // en una operación: a su capa privada; luego puede solicitar publicarlo
       [drawn, propGroup].forEach(g => g.hasLayer(l) && g.removeLayer(l));
+      if (!borrGroup.hasLayer(l)) borrGroup.addLayer(l);
+      prepareLayer(l, 'borr'); pending = l; featureForm(l, true, 'borr');
+    } else {
+      [drawn, propGroup, borrGroup].forEach(g => g.hasLayer(l) && g.removeLayer(l));
       map.removeLayer(l);
     }
   }
@@ -320,7 +334,7 @@
         customControls: true, gisMedirDist: true, gisMedirArea: true
       });
       try { T.changeControlOrder(['drawPolyline', 'drawPolygon', 'drawRectangle', 'drawCircle', 'gisElipse', 'gisMano', 'drawMarker']); } catch (e) {}
-      map.pm.setGlobalOptions({ layerGroup: edita ? drawn : propGroup, snappable: true });
+      map.pm.setGlobalOptions({ layerGroup: edita ? drawn : borrGroup, snappable: true });
     } catch (e) { console.warn('toolbar', e); }
   };
   if (typeof ME !== 'undefined' && ME) applyPermissions();

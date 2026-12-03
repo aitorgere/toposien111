@@ -25,7 +25,7 @@ const CATS = {
 const DEF_CAT = { area: 'area', linea: 'linea', punto: 'punto' };
 const UNIDADES = ['—', 'Plana', '1.º Pelotón', '2.º Pelotón', 'Sección completa', 'Otra unidad'];
 const ABREV = { 'Plana': 'PL', '1.º Pelotón': '1P', '2.º Pelotón': '2P', 'Sección completa': 'SC' };
-const PERMISOS = { solo_admin: 'Solo ver', propuestas: 'Puedes proponer dibujos', libre: 'Puedes dibujar' };
+const PERMISOS = { solo_admin: 'Dibujas en tu capa y solicitas publicar', propuestas: 'Dibujas en tu capa y solicitas publicar', libre: 'Puedes publicar directamente' };
 const COLOR_UNIDAD = u => /plana/i.test(u) ? '#0f766e' : /1/.test(u) ? '#2563eb' : /2/.test(u) ? '#b45309' : '#475569';
 const CAPA_COLORES = ['#e11d48', '#7c3aed', '#0891b2', '#ca8a04', '#16a34a', '#db2777', '#ea580c', '#334155'];
 
@@ -275,6 +275,7 @@ const map = L.map('map', { zoomControl: true, layers: [bases['Mapa base IGN']] }
 const canvasR = L.canvas({ padding: 0.3 });
 const drawn = L.featureGroup().addTo(map);       // dibujos de la operación
 const propGroup = L.featureGroup().addTo(map);   // propuestas del personal
+const borrGroup = L.featureGroup().addTo(map);   // mis dibujos sin publicar (privados, en este móvil)
 const baseGroup = L.featureGroup().addTo(map);   // capa permanente
 const posGroup = L.featureGroup();               // ubicaciones del personal clave
 const gridGroup = L.layerGroup();
@@ -282,7 +283,8 @@ const layersCtl = L.control.layers(bases, {
   'Nombres y viales (sobre ortofoto)': ign('IGNBaseOrto', 'image/png', 'ign-base'),
   'Cuadrícula UTM': gridGroup,
   'Capa permanente': baseGroup,
-  'Propuestas': propGroup
+  'Propuestas': propGroup,
+  'Mis dibujos sin publicar': borrGroup
 }, { position: 'topright' }).addTo(map);
 L.control.scale({ imperial: false }).addTo(map);
 map.pm.setLang('es');
@@ -298,7 +300,7 @@ function setDirty(v) {
 function esAdmin() { return ME && ME.rol === 'admin'; }
 function esMando() { return ME && (ME.rol === 'admin' || ME.rol === 'mando'); }
 function puedeEditar() { return !!ME && (!op.id || esAdmin() || op.permiso === 'libre'); }
-function puedeProponer() { return !!ME && !!op.id && !puedeEditar() && op.permiso === 'propuestas'; }
+function puedeProponer() { return !!ME && !!op.id && !puedeEditar(); }   // dibuja en su capa privada y solicita publicar
 function kindOf(l) { return l instanceof L.Marker ? 'punto' : l instanceof L.Polygon ? 'area' : 'linea'; }
 function catOf(l) { const p = l.feature.properties; return CATS[p.cat] || CATS[DEF_CAT[kindOf(l)]]; }
 window.addEventListener('beforeunload', e => { if (isDirty) { e.preventDefault(); e.returnValue = ''; } });
@@ -319,7 +321,7 @@ function applyPermissions() {
     map.pm.setGlobalOptions({ layerGroup: drawn, snappable: true });
   } else if (puedeProponer()) {
     map.pm.addControls(Object.assign({}, base, { editMode: false, dragMode: false, removalMode: false }));
-    map.pm.setGlobalOptions({ layerGroup: propGroup, snappable: true });
+    map.pm.setGlobalOptions({ layerGroup: borrGroup, snappable: true });
   }
   document.querySelectorAll('.adm').forEach(e => e.hidden = !esAdmin());
   document.querySelectorAll('.mando').forEach(e => e.hidden = !esMando());
@@ -348,7 +350,7 @@ function markerIcon(cat, p, kind) {
   let t = cat.t;
   if (p.cat === 'unidad' && ABREV[p.unidad]) t = ABREV[p.unidad];
   const w = Math.max(28, t.length * 9 + 10);
-  const cls = kind === 'prop' ? ' prop' : kind === 'base' ? ' ghost' : '';
+  const cls = kind === 'prop' ? ' prop' : kind === 'base' ? ' ghost' : kind === 'borr' ? ' borr' : '';
   return L.divIcon({ className: '', html: `<div class="mk${cls}" style="background:${cat.c};width:${w}px">${esc(t)}</div>`, iconSize: [w, 28], iconAnchor: [w / 2, 14] });
 }
 function styleLayer(l) {
@@ -356,11 +358,11 @@ function styleLayer(l) {
   if (l instanceof L.Marker) l.setIcon(markerIcon(cat, p, kind));
   else l.setStyle({
     color: kind === 'prop' ? '#ea580c' : cat.c, fillColor: cat.c, weight: kindOf(l) === 'linea' ? 4 : 3,
-    opacity: kind === 'base' ? .7 : 1, fillOpacity: kind === 'prop' ? .08 : .15,
-    dashArray: kind === 'prop' ? '4 7' : cat.d || (kind === 'base' ? '6 4' : null)
+    opacity: kind === 'base' ? .7 : 1, fillOpacity: kind === 'prop' || kind === 'borr' ? .08 : .15,
+    dashArray: kind === 'prop' ? '4 7' : kind === 'borr' ? '2 6' : cat.d || (kind === 'base' ? '6 4' : null)
   });
   l.unbindTooltip();
-  const txt = kind === 'prop' ? '✎ ' + (p.nombre || cat.n) + ' (' + (l._prop ? l._prop.nombre : '') + ')' : p.nombre;
+  const txt = kind === 'prop' ? '✎ ' + (p.nombre || cat.n) + ' (' + (l._prop ? l._prop.nombre : '') + ')' : kind === 'borr' ? '✏ ' + (p.nombre || cat.n) : p.nombre;
   if (showLabels && txt) {
     l.bindTooltip(esc(txt), { permanent: true, direction: l instanceof L.Marker ? 'right' : 'center', className: 'lbl', offset: l instanceof L.Marker ? [14, 0] : [0, 0] });
   }
@@ -380,6 +382,7 @@ function prepareLayer(l, kind) {
   };
   l.on('click', l._gisClick);
   if (l._kind === 'main') l.off('pm:edit pm:dragend').on('pm:edit pm:dragend', () => { setDirty(true); renderList(); });
+  if (l._kind === 'borr') l.off('pm:edit pm:dragend').on('pm:edit pm:dragend', () => { guardarBorrador(); renderList(); });
 }
 
 /* ===================== Medidas ===================== */
@@ -418,11 +421,18 @@ function openPopup(l, at) {
   let btns = '';
   if (kind === 'main' && puedeEditar()) btns = `<button class="btn" onclick="editFeature(${id})">Editar datos</button><button class="btn del" onclick="deleteFeature(${id})">Borrar</button>`;
   if (kind === 'base') btns = '<div class="muted">Elemento de la capa permanente.</div>';
+  if (kind === 'borr') btns = `<div class="muted">Solo lo ves tú. Solicita publicarlo para que lo vea toda la operación.</div>
+    <button class="btn" onclick="publicarBorr(${id})">📤 Solicitar publicar</button><button class="btn sec" onclick="editBorr(${id})">Editar datos</button>
+    <button class="btn sec" onclick="formaBorr(${id})">${l.pm && l.pm.enabled() ? 'Terminar forma' : 'Editar forma'}</button><button class="btn del" onclick="delBorr(${id})">Borrar</button>`;
   if (kind === 'prop' && l._prop) {
     if (esAdmin()) btns = `<button class="btn" onclick="aceptarProp('${l._prop.id}')">Aceptar</button><button class="btn del" onclick="quitarProp('${l._prop.id}', 'Rechazar')">Rechazar</button>`;
     else if (ME && l._prop.autor === ME.usuario) btns = `<button class="btn del" onclick="quitarProp('${l._prop.id}', 'Retirar')">Retirar mi propuesta</button>`;
   }
+  if (k === 'punto') btns = irAHtml(ll) + btns;
   L.popup({ maxWidth: 320 }).setLatLng(ll).setContent(`<div class="pop"><b>${esc(p.nombre || '(sin nombre)')}</b><table>${rows}</table>${btns}</div>`).openOn(map);
+}
+function irAHtml(ll) {
+  return `<a class="btn" style="background:#1d4ed8" href="https://www.google.com/maps/dir/?api=1&destination=${ll.lat.toFixed(6)},${ll.lng.toFixed(6)}&travelmode=driving" target="_blank" rel="noopener">🧭 Ir a</a>`;
 }
 
 /* ===================== Alta / edición de elementos ===================== */
@@ -431,8 +441,9 @@ function featureForm(l, isNew, isProp) {
   const opts = Object.entries(CATS).filter(([, c]) => c.g === k).map(([key, c]) => `<option value="${key}" ${key === p.cat ? 'selected' : ''}>${esc(c.n)}</option>`).join('');
   const uopts = UNIDADES.map(u => `<option ${u === p.unidad ? 'selected' : ''}>${esc(u)}</option>`).join('');
   const med = k === 'punto' ? coordRows(l.getLatLng()).mgrs : measureTxt(l);
-  modal(`<h3>${isProp ? 'Nueva propuesta' : isNew ? 'Nuevo elemento' : 'Editar elemento'}</h3><div class="muted">${esc(med)}</div>
-    ${isProp ? '<p class="muted">Se enviará al jefe de sección. Si la acepta, pasará al mapa de todos.</p>' : ''}
+  const esBorr = isProp === 'borr'; if (esBorr) isProp = false;
+  modal(`<h3>${isProp ? 'Nueva propuesta' : esBorr ? (isNew ? 'Nuevo dibujo (solo tuyo)' : 'Editar dibujo') : isNew ? 'Nuevo elemento' : 'Editar elemento'}</h3><div class="muted">${esc(med)}</div>
+    ${isProp ? '<p class="muted">Se enviará al jefe de sección. Si la acepta, pasará al mapa de todos.</p>' : ''}${esBorr && isNew ? '<p class="muted">Se queda en tu móvil. Para que lo vea toda la operación, tócalo y pulsa «Solicitar publicar».</p>' : ''}
     <label>Tipo</label><select id="fCat">${opts}</select>
     <label>Nombre</label><input type="text" id="fNom" value="${esc(p.nombre || '')}" placeholder="Ej.: Sector 2 · Balsa La Jarosa · LD pista norte">
     <label>Unidad asignada</label><select id="fUni">${uopts}</select>
@@ -452,9 +463,11 @@ function featureForm(l, isNew, isProp) {
         });
       return;
     }
-    styleLayer(l); setDirty(true); renderList();
+    styleLayer(l);
+    if (esBorr) guardarBorrador(); else setDirty(true);
+    renderList();
   };
-  $('fNo').onclick = () => { closeModal(); if (isNew) (isProp ? propGroup : drawn).removeLayer(l); pending = null; renderList(); };
+  $('fNo').onclick = () => { closeModal(); if (isNew) (isProp ? propGroup : esBorr ? borrGroup : drawn).removeLayer(l); pending = null; renderList(); };
 }
 window.editFeature = id => { const l = drawn.getLayer(id); if (l) { map.closePopup(); featureForm(l, false); } };
 window.deleteFeature = id => {
@@ -469,8 +482,8 @@ map.on('pm:create', e => {
     if (!drawn.hasLayer(l)) drawn.addLayer(l);
     prepareLayer(l, 'main'); pending = l; featureForm(l, true, false);
   } else if (puedeProponer()) {
-    if (!propGroup.hasLayer(l)) propGroup.addLayer(l);
-    prepareLayer(l, 'prop'); pending = l; featureForm(l, true, true);
+    if (!borrGroup.hasLayer(l)) borrGroup.addLayer(l);
+    prepareLayer(l, 'borr'); pending = l; featureForm(l, true, 'borr');
   } else {
     map.removeLayer(l);
   }
@@ -485,7 +498,7 @@ function renderAportaciones(list) {
   propSig = sig;
   if (esAdmin() && propIdsVistos) {
     const nuevas = list.filter(a => !propIdsVistos.has(a.id));
-    if (nuevas.length) toast(`Nueva propuesta de ${nuevas[0].nombre}${nuevas.length > 1 ? ` y ${nuevas.length - 1} más` : ''}`, 4000);
+    if (nuevas.length) toast(`📤 Solicitud de publicación de ${nuevas[0].nombre}${nuevas.length > 1 ? ` y ${nuevas.length - 1} más` : ''}`, 5000);
   }
   propIdsVistos = new Set(list.map(a => a.id));
   propGroup.eachLayer(l => { if (l !== pending) propGroup.removeLayer(l); });
@@ -519,8 +532,9 @@ function rowHtml(l, fn) {
     <small>${esc(c.n)}${p.unidad && p.unidad !== '—' ? ' · ' + esc(p.unidad) : ''}${m ? ' · ' + m : ''}${l._prop ? ' · de ' + esc(l._prop.nombre) : ''}</small></div></div>`;
 }
 function renderList() {
-  const items = [], props = [];
+  const items = [], props = [], borrs = [];
   drawn.eachLayer(l => { if (l.feature) items.push(l); });
+  borrGroup.eachLayer(l => { if (l.feature) borrs.push(l); });
   propGroup.eachLayer(l => { if (l._prop) props.push(l); });
   const order = Object.keys(CATS);
   items.sort((a, b) => order.indexOf(a.feature.properties.cat) - order.indexOf(b.feature.properties.cat) || (a.feature.properties.nombre || '').localeCompare(b.feature.properties.nombre || ''));
@@ -531,7 +545,8 @@ function renderList() {
     items.forEach(l => { const u = l.feature.properties.unidad || '—'; byU[u] = (byU[u] || 0) + 1; });
     html = '<p class="muted">' + Object.entries(byU).map(([u, n]) => `${u === '—' ? 'Sin asignar' : esc(u)}: ${n}`).join(' · ') + '</p>' + items.map(l => rowHtml(l, 'zoomTo')).join('');
   }
-  if (props.length) html += `<h4>Propuestas pendientes (${props.length})</h4>` + props.map(l => rowHtml(l, 'zoomProp')).join('');
+  if (borrs.length) html += `<h4>Mis dibujos sin publicar (${borrs.length})</h4>` + borrs.map(l => rowHtml(l, 'zoomBorr')).join('');
+  if (props.length) html += `<h4>${esAdmin() ? 'Solicitudes de publicación' : 'Mis solicitudes pendientes'} (${props.length})</h4>` + props.map(l => rowHtml(l, 'zoomProp')).join('');
   $('elList').innerHTML = html;
 }
 function zoomLayer(l) {
@@ -541,6 +556,48 @@ function zoomLayer(l) {
 }
 window.zoomTo = id => { const l = drawn.getLayer(id); if (l) zoomLayer(l); };
 window.zoomProp = id => { const l = propGroup.getLayer(id); if (l) zoomLayer(l); };
+window.zoomBorr = id => { const l = borrGroup.getLayer(id); if (l) zoomLayer(l); };
+
+/* ===================== Mis dibujos sin publicar (capa privada por operación) ===================== */
+function borrKey() { return 'borrador:' + (ME ? ME.usuario : '') + ':' + (op.id || ''); }
+function guardarBorrador() {
+  if (!op.id || !ME) return;
+  const fc = { type: 'FeatureCollection', features: [] };
+  borrGroup.eachLayer(l => { if (l.feature) { const g = l.toGeoJSON(); g.properties = Object.assign({}, l.feature.properties); fc.features.push(g); } });
+  DB.set(borrKey(), fc);
+}
+async function cargarBorrador() {
+  borrGroup.clearLayers();
+  if (!op.id || !ME) return;
+  const id = op.id, fc = await DB.get(borrKey());
+  if (op.id !== id || !fc) return;
+  addFeatures(fc.features || [], borrGroup, 'borr');
+  renderList();
+}
+window.editBorr = id => { const l = borrGroup.getLayer(id); if (l) { map.closePopup(); featureForm(l, false, 'borr'); } };
+window.formaBorr = id => {
+  const l = borrGroup.getLayer(id); if (!l || !l.pm) return;
+  map.closePopup();
+  if (l.pm.enabled()) { l.pm.disable(); guardarBorrador(); renderList(); toast('Forma guardada'); }
+  else { l.pm.enable({ draggable: true }); toast('Arrastra los vértices. Toca el dibujo y pulsa «Terminar forma» al acabar.', 4500); }
+};
+window.delBorr = id => {
+  const l = borrGroup.getLayer(id); if (!l) return;
+  confirmBox(`¿Borrar «${l.feature.properties.nombre || catOf(l).n}»?`, 'Borrar', () => { map.closePopup(); borrGroup.removeLayer(l); guardarBorrador(); renderList(); });
+};
+window.publicarBorr = id => {
+  const l = borrGroup.getLayer(id); if (!l || !op.id) return;
+  if (l.pm && l.pm.enabled()) l.pm.disable();
+  map.closePopup();
+  const f = l.toGeoJSON(); f.properties = Object.assign({}, l.feature.properties);
+  const quitar = () => { borrGroup.removeLayer(l); guardarBorrador(); renderList(); };
+  toast('Enviando solicitud…', 10000);
+  api('enviarAportacion', op.id, JSON.stringify(f)).then(() => { quitar(); toast('Solicitud enviada al jefe de sección ✓'); propSig = ''; doSync(); })
+    .catch(err => {
+      if (err.offline) { enqueue({ tipo: 'aportacion', opId: op.id, feat: JSON.stringify(f) }); quitar(); toast('Sin conexión: la solicitud se enviará al recuperar cobertura', 5000); }
+      else toast('No se pudo enviar: ' + err.message, 5000);
+    });
+};
 
 /* ===================== GeoJSON ↔ mapa ===================== */
 function explode(f) {
@@ -554,7 +611,7 @@ function explode(f) {
   return [f];
 }
 function addFeatures(feats, group, kind, meta) {
-  const opt = kind === 'main' ? {} : { pmIgnore: true };
+  const opt = kind === 'main' || kind === 'borr' ? {} : { pmIgnore: true };
   feats.flatMap(explode).forEach(f => {
     L.geoJSON(f, Object.assign({ pointToLayer: (ft, ll) => L.marker(ll, opt) }, opt)).eachLayer(l => {
       l.feature = { type: 'Feature', properties: Object.assign({}, f.properties || {}) };
@@ -594,7 +651,7 @@ function popupCapa(f, capa, at, l) {
   const p = f.properties || {};
   const ll = l.getLatLng ? l.getLatLng() : at;
   const desc = (p.descripcion || '').slice(0, 600);
-  const cp = esAdmin() || puedeEditar() ? `<button class="btn sec" onclick="copiarDeCapa('${capa.id}', ${L.stamp(l)})">Copiar a mis dibujos</button>` : '';
+  const cp = (l.getLatLng ? irAHtml(ll) : '') + (puedeEditar() || puedeProponer() ? `<button class="btn sec" onclick="copiarDeCapa('${capa.id}', ${L.stamp(l)})">Copiar a mis dibujos</button>` : '');
   L.popup({ maxWidth: 320 }).setLatLng(ll).setContent(`<div class="pop"><b>${esc(p.nombre || '(sin nombre)')}</b>
     <table><tr><td>Capa</td><td>${esc(capa.nombre)}${p.carpeta ? ' › ' + esc(p.carpeta) : ''}</td></tr>${coordTable(ll)}</table>
     ${desc ? `<div class="desc">${esc(desc)}</div>` : ''}${cp}</div>`).openOn(map);
@@ -602,7 +659,9 @@ function popupCapa(f, capa, at, l) {
 window.copiarDeCapa = (capaId, stamp) => {
   const g = capaLayers[capaId]; const l = g && g.getLayer(stamp); if (!l) return;
   const f = l.toGeoJSON(); f.properties = { nombre: (l.feature.properties || {}).nombre || '', notas: '', unidad: '—' };
-  addFeatures([f], drawn, 'main'); setDirty(true); renderList(); map.closePopup(); toast('Copiado a los dibujos');
+  if (puedeEditar()) { addFeatures([f], drawn, 'main'); setDirty(true); }
+  else { addFeatures([f], borrGroup, 'borr'); guardarBorrador(); }
+  renderList(); map.closePopup(); toast('Copiado a tus dibujos');
 };
 function loadCapas() {
   Object.values(capaLayers).forEach(g => map.removeLayer(g));
@@ -785,7 +844,7 @@ function readForm() {
 }
 function writeForm() {
   $('opNombre').value = op.nombre || ''; $('opTipo').value = op.tipo || 'Otro'; $('opFecha').value = op.fecha || ''; $('opNotas').value = op.notas || '';
-  $('opBase').checked = !!op.base; $('opPermiso').value = op.permiso || 'solo_admin'; $('opActiva').checked = !!op.id && op.id === ACTIVA; $('opActiva').disabled = !op.id;
+  $('opBase').checked = !!op.base; $('opPermiso').value = op.permiso === 'libre' ? 'libre' : 'solo_admin'; $('opActiva').checked = !!op.id && op.id === ACTIVA; $('opActiva').disabled = !op.id;
   refreshTitle();
 }
 ['opNombre', 'opTipo', 'opFecha', 'opNotas', 'opBase', 'opPermiso'].forEach(id => $(id).addEventListener('change', () => { readForm(); refreshTitle(); setDirty(true); }));
@@ -849,13 +908,13 @@ function abrir(id, silent) {
     delete d.features; delete d.vista_;
     const vista = d.vista; delete d.vista;
     if (pending) pending = null;
-    drawn.clearLayers(); propGroup.clearLayers(); propSig = ''; propIdsVistos = null;
+    drawn.clearLayers(); propGroup.clearLayers(); borrGroup.clearLayers(); propSig = ''; propIdsVistos = null;
     if (d.id !== op.id && (d.id || id) !== op.id) renderPosiciones([]);
     if (!silent) map.closePopup();
     op = Object.assign(nuevaOp(), d, { id: d.id || id });
     writeForm();
     addFeatures(feats, drawn, 'main');
-    setDirty(false); applyPermissions(); renderList(); loadCapas(); cargarBase();
+    setDirty(false); applyPermissions(); renderList(); loadCapas(); cargarBase(); cargarBorrador();
     lsSet('gis_ultima', op.id);
     if (!silent) {
       if (drawn.getLayers().length) map.fitBounds(drawn.getBounds(), { padding: [40, 40], maxZoom: 16 });
@@ -881,7 +940,7 @@ async function anexarALibre(features) {
   if (!op.id) irALibre();
 }
 async function irALibre() {
-  drawn.clearLayers(); propGroup.clearLayers(); map.closePopup(); propSig = ''; propIdsVistos = null; pending = null;
+  drawn.clearLayers(); propGroup.clearLayers(); borrGroup.clearLayers(); map.closePopup(); propSig = ''; propIdsVistos = null; pending = null;
   Object.values(capaLayers).forEach(g => map.removeLayer(g));
   op = nuevaOp();
   renderPosiciones([]);
@@ -1020,7 +1079,7 @@ $('btnGoto').onclick = () => {
     closeModal();
     const ll = L.latLng(r.lat, r.lon);
     if (gotoMarker) map.removeLayer(gotoMarker);
-    const add = puedeEditar() ? '<br><button class="btn" onclick="ptoAqui()">Añadir punto aquí</button>' : '';
+    const add = '<br>' + irAHtml(ll) + (puedeEditar() || puedeProponer() ? '<button class="btn" onclick="ptoAqui()">Añadir punto aquí</button>' : '');
     gotoMarker = L.circleMarker(ll, { radius: 9, color: '#e11d48', weight: 3, fillOpacity: .2, pmIgnore: true }).addTo(map)
       .bindPopup(`<div class="pop"><b>Coordenada buscada</b><span class="mono">${coordRows(ll).mgrs}</span>${add}</div>`);
     map.setView(ll, Math.max(map.getZoom(), 15));
@@ -1033,7 +1092,9 @@ $('btnGoto').onclick = () => {
 window.ptoAqui = () => {
   if (!gotoMarker) return;
   const l = L.marker(gotoMarker.getLatLng()); map.removeLayer(gotoMarker); gotoMarker = null;
-  drawn.addLayer(l); l.feature = { type: 'Feature', properties: { cat: 'punto', unidad: '—' } }; prepareLayer(l, 'main'); pending = l; featureForm(l, true, false);
+  l.feature = { type: 'Feature', properties: { cat: 'punto', unidad: '—' } };
+  if (puedeEditar()) { drawn.addLayer(l); prepareLayer(l, 'main'); pending = l; featureForm(l, true, false); }
+  else { borrGroup.addLayer(l); prepareLayer(l, 'borr'); pending = l; featureForm(l, true, 'borr'); }
 };
 
 /* ===================== GPS propio y compartir ubicación ===================== */
@@ -1044,7 +1105,7 @@ function startWatch() {
   watchId = navigator.geolocation.watchPosition(onFix, onFixErr, { enableHighAccuracy: true, maximumAge: 15000, timeout: 30000 });
 }
 function stopWatch() { if (watchId !== null) navigator.geolocation.clearWatch(watchId); watchId = null; }
-function onFix(p) {
+function onFix(p, forzar) {
   const ll = L.latLng(p.coords.latitude, p.coords.longitude), acc = p.coords.accuracy;
   myPos = ll;
   if (!me) {
@@ -1057,7 +1118,7 @@ function onFix(p) {
   actualizarShareBar();
   if (ME && ME.ubicacion && op.id) {
     const now = Date.now();
-    if (!lastSent || lastSent.op !== op.id || now - lastSent.t > 60000 || ll.distanceTo(lastSent.ll) > 25) {
+    if (forzar === true || !lastSent || lastSent.op !== op.id || now - lastSent.t > 55000 || ll.distanceTo(lastSent.ll) > 25) {
       pendingPos = { lat: ll.lat, lon: ll.lng, acc: Math.round(acc), t: p.timestamp || now, opId: op.id };
       lastSent = { ll, t: now, op: op.id };
       doSync();
@@ -1079,37 +1140,62 @@ function onFixErr(e) {
   if (ME && ME.ubicacion) { gpsError = true; $('shareBar').classList.add('err'); $('shareBar').textContent = '⚠ No se puede obtener tu ubicación (' + e.message + '). Permite la ubicación para esta página.'; }
   if (centrarAlFix) { toast('Ubicación no disponible: ' + e.message, 5000); centrarAlFix = false; }
 }
+// Cada minuto se pide una posición nueva y se envía, aunque la persona esté quieta
+setInterval(() => {
+  if (!ME || !ME.ubicacion || !op.id || document.hidden || !navigator.geolocation) return;
+  navigator.geolocation.getCurrentPosition(p => onFix(p, true), () => {}, { enableHighAccuracy: true, maximumAge: 20000, timeout: 25000 });
+}, 60000);
 $('btnLocate').onclick = () => { if (myPos) map.setView(myPos, Math.max(map.getZoom(), 15)); else { centrarAlFix = true; toast('Buscando posición…'); } startWatch(); };
 
 /* ===================== Personal clave en el mapa ===================== */
 let posData = [], posAhora = Date.now(), posSkew = 0;   // posSkew: hora servidor − hora móvil
 function iniciales(n) { return n.replace(/^(tte|tcol|cap|sgto|sgt|cbo|cabo|sdo|cb1|cbo1|brig|alf)\.?\s+/i, '').split(/\s+/).map(w => w[0] || '').join('').slice(0, 2).toUpperCase(); }
+let posFiltro = (() => { try { return JSON.parse(lsGet('gis_posfiltro')) || { modo: 'todos', sel: {} }; } catch (e) { return { modo: 'todos', sel: {} }; } })();
+function posVisible(p) {
+  if (posFiltro.modo === 'mandos') return p.rol === 'mando' || p.rol === 'admin';
+  if (posFiltro.modo === 'pers') return !!posFiltro.sel[p.usuario];
+  return true;
+}
+function guardarFiltro() { lsSet('gis_posfiltro', JSON.stringify(posFiltro)); }
+window.filtroPos = modo => {
+  if (modo === 'pers' && posFiltro.modo !== 'pers') {   // al pasar a personalizado se parte de lo que se veía
+    const sel = {}; posData.forEach(p => { if (posVisible(p)) sel[p.usuario] = true; });
+    posFiltro.sel = Object.keys(posFiltro.sel).length ? posFiltro.sel : sel;
+  }
+  posFiltro.modo = modo; guardarFiltro(); renderPosiciones(posData);
+};
+window.togglePersona = (usuario, on) => { posFiltro.sel[usuario] = on; guardarFiltro(); renderPosiciones(posData); };
 function renderPosiciones(list, ahora) {
   if (!op.id) list = [];   // fuera de una operación no se muestra a nadie
   if (ahora) posSkew = ahora - Date.now();
   posData = list; posAhora = Date.now() + posSkew;
   posGroup.clearLayers();
-  list.filter(p => p.lat != null).forEach(p => {
+  list.filter(p => p.lat != null && posVisible(p)).forEach(p => {
     const viejo = posAhora - p.t > 10 * 60000;
     const col = viejo ? '#9ca3af' : COLOR_UNIDAD(p.unidad);
     const m = L.marker([p.lat, p.lon], { pmIgnore: true, icon: L.divIcon({ className: '', html: `<div class="per" style="background:${col}"><span>${esc(iniciales(p.nombre))}</span></div>`, iconSize: [30, 30], iconAnchor: [15, 30] }) });
     if (showLabels) m.bindTooltip(`${esc(p.nombre)} · ${hace(p.t, posAhora)}`, { permanent: true, direction: 'right', className: 'lbl', offset: [12, -16] });
     m.on('click', () => L.popup().setLatLng(m.getLatLng()).setContent(`<div class="pop"><b>${esc(p.nombre)}</b><table><tr><td>Unidad</td><td>${esc(p.unidad)}</td></tr>
-      <tr><td>Actualizado</td><td>${hace(p.t, posAhora)}</td></tr><tr><td>Precisión</td><td>±${p.acc} m</td></tr>${coordTable(m.getLatLng())}</table></div>`).openOn(map));
+      <tr><td>Actualizado</td><td>${hace(p.t, posAhora)}</td></tr><tr><td>Precisión</td><td>±${p.acc} m</td></tr>${coordTable(m.getLatLng())}</table>${irAHtml(m.getLatLng())}</div>`).openOn(map));
     posGroup.addLayer(m);
   });
   if (!$('tPer').hidden) renderPersonal();
 }
 function renderPersonal() {
+  document.querySelectorAll('#perFiltros button').forEach(b => b.classList.toggle('on', b.dataset.f === posFiltro.modo));
   if (!posData.length) { $('perList').innerHTML = '<p class="muted">No hay nadie marcado para compartir ubicación.</p>'; return; }
-  $('perList').innerHTML = posData.map((p, i) => {
-    const viejo = !p.t || posAhora - p.t > 10 * 60000;
+  const pers = posFiltro.modo === 'pers';
+  const n = posData.filter(p => posVisible(p)).length;
+  $('perList').innerHTML = `<p class="muted">En el mapa: ${n} de ${posData.length}${pers ? ' · activa o desactiva a cada persona' : ''}</p>` + posData.map((p, i) => {
+    const viejo = !p.t || posAhora - p.t > 10 * 60000, vis = posVisible(p);
     return `<div class="row"><span class="sw" style="background:${viejo ? '#9ca3af' : COLOR_UNIDAD(p.unidad)};border-radius:50%"></span>
-      <div class="t" onclick="verPersona(${i})"><div>${esc(p.nombre)}</div><small>${esc(p.unidad)} · ${hace(p.t, posAhora)}${p.acc ? ' · ±' + p.acc + ' m' : ''}</small></div></div>`;
+      <div class="t" onclick="verPersona(${i})"><div>${esc(p.nombre)}${p.rol === 'mando' || p.rol === 'admin' ? ' <span class="tag">mando</span>' : ''}</div><small>${esc(p.unidad)} · ${hace(p.t, posAhora)}${p.acc ? ' · ±' + p.acc + ' m' : ''}</small></div>
+      <label class="sw-on" title="Ver en el mapa"><input type="checkbox" ${vis ? 'checked' : ''} ${pers ? '' : 'disabled'} onchange="togglePersona('${esc(p.usuario)}', this.checked)"><span></span></label></div>`;
   }).join('');
 }
 window.verPersona = i => {
   const p = posData[i]; if (!p || p.lat == null) { toast('Sin ubicación todavía'); return; }
+  if (!posVisible(p)) { if (posFiltro.modo !== 'pers') window.filtroPos('pers'); window.togglePersona(p.usuario, true); }
   if (!map.hasLayer(posGroup)) map.addLayer(posGroup);
   if (window.innerWidth < 700) $('panel').hidden = true;
   map.setView([p.lat, p.lon], Math.max(map.getZoom(), 15));
@@ -1174,7 +1260,7 @@ function salirLocal(msg) {
   TOKEN = null; ME = null; lsDel('gis_token');
   clearInterval(syncTimer); stopWatch();
   $('shareBar').hidden = true; posGroup.clearLayers(); layersCtl.removeLayer(posGroup); map.removeLayer(posGroup);
-  drawn.clearLayers(); propGroup.clearLayers(); baseGroup.clearLayers(); op = nuevaOp(); setDirty(false);
+  drawn.clearLayers(); propGroup.clearLayers(); borrGroup.clearLayers(); baseGroup.clearLayers(); op = nuevaOp(); setDirty(false);
   Object.values(capaLayers).forEach(g => map.removeLayer(g));
   $('panel').hidden = true;
   mostrarLogin(msg);

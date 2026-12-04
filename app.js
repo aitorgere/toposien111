@@ -193,7 +193,7 @@ async function flushOutbox() {
       const it = outbox[0];
       try {
         if (it.tipo === 'guardar') await enviarGuardado(it);
-        else if (it.tipo === 'aportacion') { await api('enviarAportacion', it.opId, it.feat); toast('Propuesta pendiente enviada ✓'); propSig = ''; }
+        else if (it.tipo === 'aportacion') { const af = JSON.parse(it.feat); if (af.properties && af.properties.fotos) { await subirFotosDe(af.properties); it.feat = JSON.stringify(af); saveOutbox(); } await api('enviarAportacion', it.opId, it.feat); toast('Solicitud pendiente enviada ✓'); propSig = ''; }
         else if (it.tipo === 'borrarApo') await api('borrarAportacion', it.id);
       } catch (e) {
         if (e.offline) break;
@@ -225,6 +225,7 @@ async function enviarGuardado(it) {
   const nuevos = await subirCapasDe(data.capas);
   if (Object.keys(nuevos).length) saveOutbox();
   const cambios = it.cambios = Object.assign(it.cambios || {}, nuevos);   // se conservan si hay que reintentar
+  for (const f of ((data.features && data.features.features) || [])) if (f.properties && f.properties.fotos) await subirFotosDe(f.properties);
   const r = JSON.parse(await api('guardarOperacion', JSON.stringify(data), !!it.forzar));
   data.id = r.id; data.version = r.version; data.modificadoPor = ME.nombre;
   await DB.set('op:' + r.id, data);
@@ -429,7 +430,8 @@ function openPopup(l, at) {
     else if (ME && l._prop.autor === ME.usuario) btns = `<button class="btn del" onclick="quitarProp('${l._prop.id}', 'Retirar')">Retirar mi propuesta</button>`;
   }
   if (k === 'punto') btns = irAHtml(ll) + btns;
-  L.popup({ maxWidth: 320 }).setLatLng(ll).setContent(`<div class="pop"><b>${esc(p.nombre || '(sin nombre)')}</b><table>${rows}</table>${btns}</div>`).openOn(map);
+  const _pop = L.popup({ maxWidth: 320 }).setLatLng(ll).setContent(`<div class="pop"><b>${esc(p.nombre || '(sin nombre)')}</b><table>${rows}</table>${fotosHtml(p.fotos)}${btns}</div>`).openOn(map);
+  cargarThumbs(_pop.getElement());
 }
 function irAHtml(ll) {
   return `<a class="btn" style="background:#1d4ed8" href="https://www.google.com/maps/dir/?api=1&destination=${ll.lat.toFixed(6)},${ll.lng.toFixed(6)}&travelmode=driving" target="_blank" rel="noopener">🧭 Ir a</a>`;
@@ -448,7 +450,17 @@ function featureForm(l, isNew, isProp) {
     <label>Nombre</label><input type="text" id="fNom" value="${esc(p.nombre || '')}" placeholder="Ej.: Sector 2 · Balsa La Jarosa · LD pista norte">
     <label>Unidad asignada</label><select id="fUni">${uopts}</select>
     <label>Notas</label><textarea id="fNot" placeholder="Cometido, medios, horarios, accesos…">${esc(p.notas || '')}</textarea>
-    <button class="btn" id="fOk">${isProp ? 'Enviar propuesta' : isNew ? 'Añadir' : 'Guardar'}</button><button class="btn sec" id="fNo">Cancelar</button>`);
+    <label>Fotos</label><div id="fFotos" class="fotos"></div>
+    <button type="button" class="btn sec" id="fAddFoto">📷 Añadir foto</button>
+    <div style="margin-top:12px"><button class="btn" id="fOk">${isProp ? 'Enviar propuesta' : isNew ? 'Añadir' : 'Guardar'}</button><button class="btn sec" id="fNo">Cancelar</button></div>`);
+  const renderFotos = () => {
+    const box = $('fFotos'); if (!box) return;
+    box.innerHTML = (p.fotos || []).length ? (p.fotos || []).map((id, i) => `<span class="fwrap"><img class="fthumb" data-foto="${esc(id)}" onclick="verFoto('${esc(id)}')"><button type="button" class="fdel" data-i="${i}">✕</button></span>`).join('') : '<span class="muted">Sin fotos</span>';
+    cargarThumbs(box);
+    box.querySelectorAll('.fdel').forEach(b => b.onclick = () => { p.fotos.splice(+b.dataset.i, 1); renderFotos(); });
+  };
+  renderFotos();
+  $('fAddFoto').onclick = () => elegirFoto(async d => { await anadirFotoA(p, d); renderFotos(); });
   $('fOk').onclick = () => {
     p.cat = $('fCat').value; p.nombre = $('fNom').value.trim(); p.unidad = $('fUni').value; p.notas = $('fNot').value.trim();
     closeModal(); pending = null;
@@ -585,19 +597,96 @@ window.delBorr = id => {
   const l = borrGroup.getLayer(id); if (!l) return;
   confirmBox(`¿Borrar «${l.feature.properties.nombre || catOf(l).n}»?`, 'Borrar', () => { map.closePopup(); borrGroup.removeLayer(l); guardarBorrador(); renderList(); });
 };
-window.publicarBorr = id => {
+window.publicarBorr = async id => {
   const l = borrGroup.getLayer(id); if (!l || !op.id) return;
   if (l.pm && l.pm.enabled()) l.pm.disable();
   map.closePopup();
   const f = l.toGeoJSON(); f.properties = Object.assign({}, l.feature.properties);
   const quitar = () => { borrGroup.removeLayer(l); guardarBorrador(); renderList(); };
   toast('Enviando solicitud…', 10000);
-  api('enviarAportacion', op.id, JSON.stringify(f)).then(() => { quitar(); toast('Solicitud enviada al jefe de sección ✓'); propSig = ''; doSync(); })
-    .catch(err => {
-      if (err.offline) { enqueue({ tipo: 'aportacion', opId: op.id, feat: JSON.stringify(f) }); quitar(); toast('Sin conexión: la solicitud se enviará al recuperar cobertura', 5000); }
-      else toast('No se pudo enviar: ' + err.message, 5000);
-    });
+  try {
+    await subirFotosDe(f.properties);
+    await api('enviarAportacion', op.id, JSON.stringify(f));
+    quitar(); toast('Solicitud enviada al jefe de sección ✓'); propSig = ''; doSync();
+  } catch (err) {
+    if (err.offline) { enqueue({ tipo: 'aportacion', opId: op.id, feat: JSON.stringify(f) }); quitar(); toast('Sin conexión: la solicitud se enviará al recuperar cobertura', 5000); }
+    else toast('No se pudo enviar: ' + err.message, 5000);
+  }
 };
+
+/* ===================== Fotos de los marcadores ===================== */
+const fotoCache = {};
+async function fotoDataURL(id) {
+  if (!id) return null;
+  if (fotoCache[id]) return fotoCache[id];
+  let d = await DB.get('foto:' + id);
+  if (!d && String(id).indexOf('local_') !== 0) {
+    try { d = await api('cargarFoto', id); if (d) DB.set('foto:' + id, d); } catch (e) { return null; }
+  }
+  if (d) fotoCache[id] = d;
+  return d || null;
+}
+function fotosHtml(fotos) {
+  if (!fotos || !fotos.length) return '';
+  return '<div class="fotos">' + fotos.map(id => `<img class="fthumb" data-foto="${esc(id)}" onclick="verFoto('${esc(id)}')">`).join('') + '</div>';
+}
+function cargarThumbs(scope) {
+  (scope || document).querySelectorAll('img.fthumb[data-foto]').forEach(img => {
+    if (img.dataset.cargada) return;
+    img.dataset.cargada = '1';
+    fotoDataURL(img.dataset.foto).then(d => { if (d) img.src = d; else { img.alt = '✕'; img.style.opacity = .5; } });
+  });
+}
+function elegirFoto(cb) {
+  const inp = document.createElement('input');
+  inp.type = 'file'; inp.accept = 'image/*';
+  inp.onchange = () => { const f = inp.files[0]; if (f) redimFoto(f, cb); };
+  inp.click();
+}
+function redimFoto(file, cb) {
+  const img = new Image();
+  img.onload = () => {
+    const max = 1600; let w = img.naturalWidth, h = img.naturalHeight;
+    if (Math.max(w, h) > max) { const s = max / Math.max(w, h); w = Math.round(w * s); h = Math.round(h * s); }
+    const c = document.createElement('canvas'); c.width = w; c.height = h;
+    c.getContext('2d').drawImage(img, 0, 0, w, h);
+    URL.revokeObjectURL(img.src);
+    try { cb(c.toDataURL('image/jpeg', 0.7)); } catch (e) { toast('No se pudo procesar la foto', 4000); }
+  };
+  img.onerror = () => { URL.revokeObjectURL(img.src); toast('No se pudo leer la imagen', 4000); };
+  img.src = URL.createObjectURL(file);
+}
+async function anadirFotoA(props, dataUrl) {
+  if ((props.fotos || []).length >= 8) { toast('Máximo 8 fotos por marcador', 4000); return; }
+  const id = 'local_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
+  await DB.set('foto:' + id, dataUrl);
+  fotoCache[id] = dataUrl;
+  props.fotos = props.fotos || [];
+  props.fotos.push(id);
+}
+async function subirFotosDe(props) {
+  if (!props || !props.fotos || !props.fotos.length) return;
+  for (let i = 0; i < props.fotos.length; i++) {
+    const id = props.fotos[i];
+    if (String(id).indexOf('local_') !== 0) continue;
+    const d = fotoCache[id] || await DB.get('foto:' + id);
+    if (!d) { props.fotos.splice(i, 1); i--; continue; }
+    const nid = await api('subirFoto', d);
+    DB.set('foto:' + nid, d); fotoCache[nid] = d;
+    props.fotos[i] = nid;
+  }
+  if (!props.fotos.length) delete props.fotos;
+}
+window.verFoto = async id => {
+  const ov = $('fotoOverlay');
+  ov.hidden = false;
+  ov.innerHTML = '<div class="muted" style="color:#fff">Cargando foto…</div>';
+  const d = await fotoDataURL(id);
+  if (!d) { ov.hidden = true; ov.innerHTML = ''; toast('No se pudo cargar la foto', 4000); return; }
+  ov.innerHTML = `<img src="${d}"><div class="fbtns"><a class="btn" href="${d}" download="foto.jpg">Descargar</a><button class="btn sec" id="fcerrar">Cerrar</button></div>`;
+  $('fcerrar').onclick = e => { e.stopPropagation(); ov.hidden = true; ov.innerHTML = ''; };
+};
+document.getElementById('fotoOverlay').onclick = e => { if (e.target.id === 'fotoOverlay') { e.currentTarget.hidden = true; e.currentTarget.innerHTML = ''; } };
 
 /* ===================== GeoJSON ↔ mapa ===================== */
 function explode(f) {
@@ -864,6 +953,7 @@ async function guardar() {
   toast('Guardando…', 15000);
   try {
     if (!nueva && guardadoPendiente(op.id)) { const e = new Error('cola'); e.offline = true; throw e; }   // respeta el orden de la cola
+    for (const l of drawn.getLayers()) if (l.feature && l.feature.properties && l.feature.properties.fotos) await subirFotosDe(l.feature.properties);
     await subirCapasDe(op.capas);
     const data = snapshot();
     const r = JSON.parse(await api('guardarOperacion', JSON.stringify(data), false));
@@ -1416,7 +1506,10 @@ async function prepararOp() {
       try { await DB.set('capa:' + c.id, JSON.parse(await api('cargarCapa', c.id))); } catch (e) { faltan++; }
     }
     try { await DB.set('base', JSON.parse(await api('cargarCapaBase', ''))); } catch (e) {}
-    toast(faltan ? `Operación guardada, pero ${faltan} capas no se pudieron descargar` : 'Operación y capas guardadas en el móvil ✓ Ahora descarga los mapas de la zona.', 5000);
+    const ids = new Set();
+    ((d.features && d.features.features) || []).forEach(f => (f.properties && f.properties.fotos || []).forEach(x => ids.add(x)));
+    for (const fid of ids) { if (await DB.get('foto:' + fid)) continue; try { await DB.set('foto:' + fid, await api('cargarFoto', fid)); } catch (e) {} }
+    toast(faltan ? `Operación guardada, pero ${faltan} capas no se pudieron descargar` : 'Operación, capas y fotos guardadas en el móvil ✓ Ahora descarga los mapas de la zona.', 5000);
     if (!faltan) setTimeout(dialogoDescarga, 800);
   } catch (e) { toast('No se pudo preparar: ' + e.message, 5000); }
 }

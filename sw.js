@@ -1,6 +1,6 @@
 /* GIS SIEN 111 — service worker: app y mapas disponibles sin conexión.
    Al cambiar cualquier archivo de la app, sube VERSION para que los móviles se actualicen. */
-const VERSION = 'gis-app-v3.4.0';
+const VERSION = 'gis-app-v3.4.1';
 const TILE_CACHE = 'gis-tiles';
 const SHELL = ['./', './index.html', './app.js', './herramientas.js', './config.js', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 const CDN = [

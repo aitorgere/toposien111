@@ -49,11 +49,14 @@
     cruz.style.left = (r.left + r.width / 2) + 'px';
     cruz.style.top = (r.top + r.height / 2) + 'px';
   }
+  // Fuerza a Leaflet a releer el tamaño y la posición del mapa (si no, al tocar marca desplazado)
+  function refrescarMapa() { try { map.invalidateSize({ pan: false }); } catch (e) {} colocarCruz(); }
   colocarCruz();
   map.on('resize', colocarCruz);
-  window.addEventListener('resize', colocarCruz);
-  window.addEventListener('orientationchange', () => setTimeout(colocarCruz, 300));
-  setTimeout(colocarCruz, 500); setTimeout(colocarCruz, 2000);
+  window.addEventListener('resize', refrescarMapa);
+  window.addEventListener('orientationchange', () => setTimeout(refrescarMapa, 300));
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) setTimeout(refrescarMapa, 200); });
+  setTimeout(refrescarMapa, 500); setTimeout(refrescarMapa, 2000);
   const tmp = L.featureGroup().addTo(map);       // vista previa mientras se dibuja
   const medidas = L.featureGroup().addTo(map);   // mediciones (no se guardan nunca)
   let modo = null;
@@ -89,6 +92,8 @@
     try { map.pm.disableDraw(); map.pm.disableGlobalEditMode(); map.pm.disableGlobalRemovalMode(); map.pm.disableGlobalDragMode(); } catch (e) {}
     modo = m;
     map.closePopup();
+    try { map.invalidateSize({ pan: false }); } catch (e) {}
+    colocarCruz();
     map.doubleClickZoom.disable();
     map.getContainer().classList.add('gis-herr');
     if (window.innerWidth < 700) { const p = document.getElementById('panel'); if (p) p.hidden = true; }

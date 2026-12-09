@@ -295,7 +295,7 @@ let op = nuevaOp();
 let isDirty = false, showLabels = true, pending = null;
 function nuevaOp() { return { id: null, nombre: '', tipo: 'Incendio forestal', fecha: new Date().toISOString().slice(0, 10), notas: '', base: false, permiso: 'solo_admin', capas: [], version: 0 }; }
 function setDirty(v) {
-  if (v && !op.id && ME) { clearTimeout(setDirty._t); setDirty._t = setTimeout(guardarLibre, 400); v = false; }
+  if (v && !op.id && !op._nueva && ME) { clearTimeout(setDirty._t); setDirty._t = setTimeout(guardarLibre, 400); v = false; }
   isDirty = v; $('dirty').hidden = !v;
 }
 function esAdmin() { return ME && ME.rol === 'admin'; }
@@ -307,8 +307,8 @@ function catOf(l) { const p = l.feature.properties; return CATS[p.cat] || CATS[D
 window.addEventListener('beforeunload', e => { if (isDirty) { e.preventDefault(); e.returnValue = ''; } });
 
 function refreshTitle() {
-  $('opName').firstChild.textContent = op.id ? (op.nombre || '(sin nombre)') : 'Mapa libre' + (op.nombre ? ' · ' + op.nombre : '');
-  $('opMode').textContent = !ME ? '' : !op.id ? 'Interno · solo en este dispositivo' : esAdmin() ? (op.id ? (op.id === ACTIVA ? 'Activa · ' : '') + 'v' + op.version : 'Sin guardar')
+  $('opName').firstChild.textContent = op.id ? (op.nombre || '(sin nombre)') : (op._nueva ? 'Operación nueva' : 'Mapa libre') + (op.nombre ? ' · ' + op.nombre : '');
+  $('opMode').textContent = !ME ? '' : op._nueva ? 'Nueva · sin guardar' : !op.id ? 'Interno · solo en este dispositivo' : esAdmin() ? (op.id ? (op.id === ACTIVA ? 'Activa · ' : '') + 'v' + op.version : 'Sin guardar')
     : op.id ? (op.id === ACTIVA ? 'Activa · ' : '') + PERMISOS[op.permiso || 'solo_admin'] : '';
 }
 
@@ -333,12 +333,12 @@ function applyPermissions() {
   ['opNombre', 'opTipo', 'opFecha', 'opNotas'].forEach(id => $(id).disabled = !esAdmin());
   $('btnGuardar').hidden = op.id ? !puedeEditar() : !esAdmin();
   $('btnGuardar').textContent = op.id ? 'Guardar y publicar' : 'Guardar como operación';
-  $('btnNueva').hidden = !op.id;
+  $('btnNueva').hidden = !op.id && !op._nueva;
   $('btnRecargar').hidden = !op.id;
   $('btnPreparar').hidden = !op.id;
   $('btnZonaSugerida').hidden = !(op.id && esAdmin());
   $('btnSugerida').hidden = !(op.id && op.descargaSugerida);
-  $('libreInfo').hidden = !!op.id;
+  $('libreInfo').hidden = !!op.id || !!op._nueva;
   $('opCampos').hidden = !op.id && !esAdmin();
   $('capaAdd').hidden = !(esAdmin() || !op.id);
   $('capaHelp').textContent = !op.id ? 'En el mapa libre la capa se queda solo en este dispositivo.' : 'La capa se guarda en Drive y queda unida a esta operación. Pulsa «Guardar y publicar» para que la vea el resto.';
@@ -951,7 +951,8 @@ async function guardar() {
   readForm();
   if (!op.nombre) { toast('Ponle un nombre a la operación'); openPanel('tOp'); $('opNombre').focus(); throw new Error('sin nombre'); }
   const nueva = !op.id;
-  const snapshot = () => Object.assign({}, op, { features: toGeoJSON(), capas: (op.capas || []).map(c => Object.assign({}, c)), vista: { c: map.getCenter(), z: map.getZoom() } });
+  const eraNuevaDraft = !!op._nueva;
+  const snapshot = () => { const d = Object.assign({}, op, { features: toGeoJSON(), capas: (op.capas || []).map(c => Object.assign({}, c)), vista: { c: map.getCenter(), z: map.getZoom() } }); delete d._nueva; return d; };
   toast('Guardando…', 15000);
   try {
     if (!nueva && guardadoPendiente(op.id)) { const e = new Error('cola'); e.offline = true; throw e; }   // respeta el orden de la cola
@@ -959,10 +960,10 @@ async function guardar() {
     await subirCapasDe(op.capas);
     const data = snapshot();
     const r = JSON.parse(await api('guardarOperacion', JSON.stringify(data), false));
-    op.id = r.id; op.version = r.version; op.modificadoPor = ME.nombre;
+    op.id = r.id; op.version = r.version; op.modificadoPor = ME.nombre; delete op._nueva;
     data.id = r.id; data.version = r.version; data.modificadoPor = ME.nombre;
     DB.set('op:' + r.id, data);
-    if (nueva) { DB.del(libreKey()); lsSet('gis_ultima', op.id); writeForm(); }
+    if (nueva) { if (!eraNuevaDraft) DB.del(libreKey()); lsSet('gis_ultima', op.id); writeForm(); }
     setDirty(false); applyPermissions(); renderCapList(); toast('Guardado y publicado ✓'); cargarBase();
   } catch (err) {
     if (err.offline && !nueva) {
@@ -1021,7 +1022,7 @@ function abrir(id, silent) {
 window.abrirOp = id => { abrir(id); if (window.innerWidth < 700) $('panel').hidden = true; };
 function libreKey() { return 'libre:' + (ME ? ME.usuario : ''); }
 function guardarLibre() {
-  if (op.id || !ME) return;
+  if (op.id || op._nueva || !ME) return;
   DB.set(libreKey(), { nombre: op.nombre, tipo: op.tipo, fecha: op.fecha, notas: op.notas, permiso: op.permiso, base: op.base,
     features: toGeoJSON(), capas: (op.capas || []).map(c => Object.assign({}, c)) });
 }
@@ -1060,6 +1061,21 @@ function nueva() {
   isDirty ? confirmBox('Hay cambios sin guardar en la operación. ¿Ir al mapa libre igualmente?', 'Descartar cambios', go) : go();
 }
 window.irLibre = () => { nueva(); if (window.innerWidth < 700) $('panel').hidden = true; };
+function crearNuevaOperacion() {
+  if (!esAdmin()) { toast('Solo un administrador puede crear operaciones'); return; }
+  const go = () => {
+    drawn.clearLayers(); propGroup.clearLayers(); borrGroup.clearLayers(); baseGroup.clearLayers();
+    map.closePopup(); propSig = ''; propIdsVistos = null; pending = null;
+    op = nuevaOp(); op._nueva = true;   // borrador de operación nueva: NO toca el mapa libre
+    renderPosiciones([]);
+    isDirty = false; $('dirty').hidden = true;
+    writeForm(); applyPermissions(); renderList(); loadCapas();
+    openPanel('tOp'); setTimeout(() => $('opNombre').focus(), 60);
+    toast('Operación nueva: ponle nombre, dibuja o importa, y pulsa «Guardar como operación»', 6000);
+  };
+  isDirty ? confirmBox('Hay cambios sin guardar. ¿Crear una operación nueva igualmente?', 'Crear nueva', go) : go();
+}
+window.nuevaOperacion = () => { crearNuevaOperacion(); if (window.innerWidth < 700) $('panel').hidden = false; };
 function vaciarLibre() {
   confirmBox('¿Borrar todo lo dibujado y las capas del mapa libre?', 'Vaciar', () => {
     DB.del(libreKey()).then(() => { irALibre(); toast('Mapa libre vacío'); });
@@ -1072,7 +1088,8 @@ window.borrarOp = (id, nombre) => {
   });
 };
 function listarOps() {
-  let libre = `<div class="row"><div class="t" onclick="irLibre()"><div>🗺 Mapa libre${!op.id ? '<span class="tag g">abierto</span>' : ''}</div><small>Trabajo interno, sin operación · solo en este dispositivo</small></div></div><h4>Operaciones</h4>`;
+  let libre = (esAdmin() ? `<button class="btn" style="width:100%;margin:0 0 10px" onclick="nuevaOperacion()">➕ Nueva operación</button>` : '')
+    + `<div class="row"><div class="t" onclick="irLibre()"><div>🗺 Mapa libre${!op.id && !op._nueva ? '<span class="tag g">abierto</span>' : ''}</div><small>Trabajo interno, sin operación · solo en este dispositivo</small></div></div><h4>Operaciones</h4>`;
   api('listarOperaciones').then(list => { DB.set('oplist', list); return list; }).catch(async err => {
     if (!err.offline) throw err;
     const list = ((await DB.get('oplist')) || []);

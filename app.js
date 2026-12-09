@@ -336,6 +336,8 @@ function applyPermissions() {
   $('btnNueva').hidden = !op.id;
   $('btnRecargar').hidden = !op.id;
   $('btnPreparar').hidden = !op.id;
+  $('btnZonaSugerida').hidden = !(op.id && esAdmin());
+  $('btnSugerida').hidden = !(op.id && op.descargaSugerida);
   $('libreInfo').hidden = !!op.id;
   $('opCampos').hidden = !op.id && !esAdmin();
   $('capaAdd').hidden = !(esAdmin() || !op.id);
@@ -1030,7 +1032,7 @@ async function anexarALibre(features) {
   if (!op.id) irALibre();
 }
 async function irALibre() {
-  drawn.clearLayers(); propGroup.clearLayers(); borrGroup.clearLayers(); map.closePopup(); propSig = ''; propIdsVistos = null; pending = null;
+  drawn.clearLayers(); propGroup.clearLayers(); borrGroup.clearLayers(); baseGroup.clearLayers(); map.closePopup(); propSig = ''; propIdsVistos = null; pending = null;
   Object.values(capaLayers).forEach(g => map.removeLayer(g));
   op = nuevaOp();
   renderPosiciones([]);
@@ -1087,8 +1089,10 @@ function listarOps() {
   }).catch(err => { $('opList').textContent = 'Error: ' + err.message; });
 }
 function cargarBase() {
-  const pintar = feats => { baseGroup.clearLayers(); addFeatures((feats || []).filter(f => !op.id || (f.properties || {}).origen !== op.nombre), baseGroup, 'base'); };
-  api('cargarCapaBase', op.id || '').then(txt => { const f = JSON.parse(txt); pintar(f); if (!op.id) DB.set('base', f); })
+  // En modo libre (sin operación) no se muestran los dibujos de ninguna operación: el mapa queda limpio.
+  if (!op.id) { baseGroup.clearLayers(); return; }
+  const pintar = feats => { baseGroup.clearLayers(); addFeatures((feats || []).filter(f => (f.properties || {}).origen !== op.nombre), baseGroup, 'base'); };
+  api('cargarCapaBase', op.id).then(txt => { const f = JSON.parse(txt); pintar(f); DB.set('base', f); })
     .catch(async err => { if (err.offline) pintar(await DB.get('base')); });
 }
 
@@ -1429,14 +1433,16 @@ async function infoAlmacen() {
 let descargaCancelada = false;
 function dialogoDescarga() {
   const hayDibujos = drawn.getLayers().length > 0;
+  const haySug = !!op.descargaSugerida;
   const capas = Object.keys(DESCARGABLES).map((k, i) => `<div class="chk"><input type="checkbox" class="dCapa" value="${esc(k)}" id="dc${i}" ${i < 2 ? 'checked' : ''}><label for="dc${i}">${esc(k)}</label></div>`).join('');
   modal(`<h3>Descargar mapas para usar sin conexión</h3>
-    <label>Zona</label><select id="dZona"><option value="vista">Lo que se ve ahora en pantalla</option>${hayDibujos ? '<option value="op">Zona de los dibujos (+2 km alrededor)</option>' : ''}</select>
+    <label>Zona</label><select id="dZona">${haySug ? '<option value="sugerida" selected>Zona sugerida por el jefe</option>' : ''}<option value="vista"${haySug ? '' : ' selected'}>Lo que se ve ahora en pantalla</option>${hayDibujos ? '<option value="op">Zona de los dibujos (+2 km alrededor)</option>' : ''}</select>
     ${capas}
     <label>Detalle máximo</label><select id="dZoom"><option value="14">Medio (zoom 14)</option><option value="15">Alto (zoom 15)</option><option value="16" selected>Muy alto (zoom 16 · pistas y edificios)</option><option value="17">Máximo (zoom 17 · solo zonas pequeñas)</option></select>
     <p class="muted" id="dEst"></p>
     <button class="btn" id="dOk">Descargar</button><button class="btn sec" onclick="closeModal()">Cancelar</button>`);
   const zona = () => {
+    if ($('dZona').value === 'sugerida' && op.descargaSugerida) return boundsSugerida();
     if ($('dZona').value === 'op' && drawn.getLayers().length) {
       const b = drawn.getBounds();
       return L.latLngBounds([b.getSouth() - .018, b.getWest() - .024], [b.getNorth() + .018, b.getEast() + .024]);
@@ -1495,6 +1501,62 @@ function borrarMapas() {
     await caches.delete(TILE_CACHE); infoAlmacen(); toast('Mapas borrados');
   });
 }
+/* ---- Zona de descarga sugerida por el jefe (se guarda dentro de la operación) ---- */
+let zonaPts = [], zonaRect = null;
+function pintarZonaRect() {
+  if (zonaRect) { map.removeLayer(zonaRect); zonaRect = null; }
+  if (zonaPts.length === 2) zonaRect = L.rectangle(L.latLngBounds(zonaPts[0], zonaPts[1]),
+    { color: '#ea580c', weight: 2, dashArray: '6 4', fillOpacity: .08, interactive: false, pmIgnore: true }).addTo(map);
+}
+function finZonaSel() { map.off('click', zonaClick); map.getContainer().style.cursor = ''; }
+function zonaClick(e) {
+  zonaPts.push(e.latlng);
+  if (zonaPts.length === 1) { toast('Ahora toca la esquina opuesta', 60000); }
+  else { pintarZonaRect(); finZonaSel(); dialogoZonaSugerida(L.latLngBounds(zonaPts[0], zonaPts[1])); }
+}
+function definirZonaSugerida() {
+  if (!op.id || !esAdmin()) return;
+  if (window.innerWidth < 700) $('panel').hidden = true;
+  try { map.pm.disableDraw(); if (window.gisHerr) gisHerr.cancelar(); } catch (e) {}
+  if (zonaRect) { map.removeLayer(zonaRect); zonaRect = null; }
+  zonaPts = []; map.getContainer().style.cursor = 'crosshair';
+  map.on('click', zonaClick);
+  toast('Toca en el mapa la primera esquina de la zona sugerida', 60000);
+}
+function dialogoZonaSugerida(b) {
+  const capas = Object.keys(DESCARGABLES).map((k, i) => `<div class="chk"><input type="checkbox" class="zCapa" value="${esc(k)}" id="zc${i}" ${i < 2 ? 'checked' : ''}><label for="zc${i}">${esc(k)}</label></div>`).join('');
+  modal(`<h3>Zona de descarga sugerida</h3>
+    <p class="muted">Al abrir esta operación, la tropa podrá descargar justo esta zona con un toque. Podrán seguir descargando otras zonas si lo necesitan.</p>
+    ${capas}
+    <label>Detalle máximo</label><select id="zZoom"><option value="14">Medio (zoom 14)</option><option value="15">Alto (zoom 15)</option><option value="16" selected>Muy alto (zoom 16)</option><option value="17">Máximo (zoom 17)</option></select>
+    <p class="muted" id="zEst"></p>
+    <button class="btn" id="zOk">Guardar zona sugerida</button>
+    <button class="btn sec" id="zCancel">Cancelar</button>`);
+  const calc = () => {
+    const zmax = +$('zZoom').value, sel = [...document.querySelectorAll('.zCapa:checked')].map(x => x.value);
+    const n = contarTeselas(b, 6, zmax), tot = n * sel.length, mb = sel.reduce((s, k) => s + n * DESCARGABLES[k], 0) / 1024;
+    $('zEst').textContent = `${tot.toLocaleString('es')} teselas · unos ${Math.round(mb)} MB`;
+    $('zOk').disabled = !sel.length || tot > 40000;
+    return { zmax, sel };
+  };
+  document.querySelectorAll('#modalBox select, .zCapa').forEach(el => el.onchange = calc); calc();
+  const limpiar = () => { if (zonaRect) { map.removeLayer(zonaRect); zonaRect = null; } };
+  $('zCancel').onclick = () => { limpiar(); closeModal(); };
+  $('zOk').onclick = () => {
+    const { zmax, sel } = calc();
+    op.descargaSugerida = { s: b.getSouth(), w: b.getWest(), n: b.getNorth(), e: b.getEast(), zmax, capas: sel };
+    limpiar(); closeModal(); setDirty(true); applyPermissions();
+    toast('Zona sugerida definida. Pulsa «Guardar y publicar» para que la reciba la tropa.', 6000);
+  };
+}
+function boundsSugerida() { const z = op.descargaSugerida; return z ? L.latLngBounds([z.s, z.w], [z.n, z.e]) : null; }
+function descargarSugerida() {
+  const z = op.descargaSugerida, b = boundsSugerida();
+  if (!b) { toast('Esta operación no tiene zona de descarga sugerida'); return; }
+  const sel = (z.capas && z.capas.length ? z.capas : Object.keys(DESCARGABLES).slice(0, 2)).filter(k => DESCARGABLES[k]);
+  descargar(b, z.zmax || 16, sel);
+}
+
 async function prepararOp() {
   if (!op.id) { toast('Abre una operación primero'); return; }
   toast('Guardando la operación en el móvil…', 10000);
@@ -1510,12 +1572,14 @@ async function prepararOp() {
     ((d.features && d.features.features) || []).forEach(f => (f.properties && f.properties.fotos || []).forEach(x => ids.add(x)));
     for (const fid of ids) { if (await DB.get('foto:' + fid)) continue; try { await DB.set('foto:' + fid, await api('cargarFoto', fid)); } catch (e) {} }
     toast(faltan ? `Operación guardada, pero ${faltan} capas no se pudieron descargar` : 'Operación, capas y fotos guardadas en el móvil ✓ Ahora descarga los mapas de la zona.', 5000);
-    if (!faltan) setTimeout(dialogoDescarga, 800);
+    if (!faltan) setTimeout(op.descargaSugerida ? descargarSugerida : dialogoDescarga, 800);
   } catch (e) { toast('No se pudo preparar: ' + e.message, 5000); }
 }
 $('btnDescargar').onclick = dialogoDescarga;
 $('btnBorrarMapas').onclick = borrarMapas;
 $('btnPreparar').onclick = prepararOp;
+$('btnSugerida').onclick = descargarSugerida;
+$('btnZonaSugerida').onclick = definirZonaSugerida;
 
 /* ===================== Arranque ===================== */
 if ('serviceWorker' in navigator) {

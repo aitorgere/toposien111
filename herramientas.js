@@ -12,7 +12,10 @@
     .gis-ic-mano { background-image: ${svg("<path d='M3 17c2-5 4-8 6-6s0 6 2 6 3-9 5-9 2 4 5 3'/>")} !important; }
     .gis-ic-mdist { background-image: ${svg("<path d='M4 18L20 6'/><circle cx='4' cy='18' r='1.8' fill='#e11d48' stroke='#e11d48'/><circle cx='20' cy='6' r='1.8' fill='#e11d48' stroke='#e11d48'/><path d='M8 18h3M15 7l1 3'/>")} !important; }
     .gis-ic-marea { background-image: ${svg("<path d='M4 7l7-3 9 6-4 10-11-2z' fill='rgba(225,29,72,.18)' stroke='#e11d48'/><text x='9' y='15' font-size='7' fill='#333' stroke='none' font-family='sans-serif'>m²</text>")} !important; }
-    .leaflet-pm-toolbar .gis-ic-elipse, .leaflet-pm-toolbar .gis-ic-mano, .leaflet-pm-toolbar .gis-ic-mdist, .leaflet-pm-toolbar .gis-ic-marea { background-size: 22px 22px; background-repeat: no-repeat; background-position: center; }
+    .gis-ic-track { background-image: ${svg("<circle cx='5' cy='18' r='2' fill='#16a34a' stroke='#16a34a'/><circle cx='19' cy='6' r='2' fill='#e11d48' stroke='#e11d48'/><path d='M5 18c5 1 3-7 8-7s2-5 6-5'/>")} !important; }
+    .gis-ic-track.grabando { animation: gisBlink 1s steps(2) infinite; }
+    @keyframes gisBlink { 50% { opacity: .35; } }
+    .leaflet-pm-toolbar .gis-ic-elipse, .leaflet-pm-toolbar .gis-ic-mano, .leaflet-pm-toolbar .gis-ic-mdist, .leaflet-pm-toolbar .gis-ic-marea, .leaflet-pm-toolbar .gis-ic-track { background-size: 22px 22px; background-repeat: no-repeat; background-position: center; }
     .leaflet-pm-toolbar.leaflet-pm-custom { margin-top: 14px; }
     #herrBar { position: absolute; top: calc(84px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); z-index: 1050;
       background: rgba(17,24,39,.92); color: #fff; border-radius: 10px; padding: 8px 10px; font-size: 14px; max-width: min(94vw, 520px);
@@ -100,6 +103,7 @@
   }
   function cancelarModo() {
     if (!modo) return;
+    if (modo === 'track') trackLimpiar();
     if (modo === 'mano') finMano(true);
     map.off('click', clickElipse).off('mousemove', moverElipse).off('click', clickMed).off('mousemove', moverMed).off('move', centroMovido);
     map.doubleClickZoom.enable();
@@ -309,10 +313,81 @@
     if (modo === 'elipse') clickElipse({ latlng: ll });
     else if (modo === 'mdist' || modo === 'marea') clickMed({ latlng: ll });
   }
+  /* ---------- Grabar track GPS (ruta andada) → línea + GPX ---------- */
+  let trkId = null, trkPts = [], trkLine = null, trkT0 = 0;
+  function distPts(pts) { let d = 0; for (let i = 1; i < pts.length; i++) d += L.latLng(pts[i - 1].lat, pts[i - 1].lon).distanceTo(L.latLng(pts[i].lat, pts[i].lon)); return d; }
+  function fmtDur(ms) { const s = Math.round(ms / 1000), h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), ss = s % 60; return (h ? h + 'h ' : '') + m + 'm ' + (ss < 10 ? '0' : '') + ss + 's'; }
+  function marcaBoton(on) { document.querySelectorAll('.gis-ic-track').forEach(e => e.classList.toggle('grabando', on)); }
+  function barraTrack() {
+    barra(`<div class="res">● Grabando track</div><div class="sub">${trkPts.length} puntos · ${fmtLen(distPts(trkPts))} · ${fmtDur(Date.now() - trkT0)}</div>
+      <button class="pri" onclick="gisHerr.pararTrack()">■ Parar y guardar</button>
+      <button onclick="gisHerr.cancelarTrack()">Cancelar</button>`);
+  }
+  function trkFix(p) {
+    const lat = p.coords.latitude, lon = p.coords.longitude;
+    const last = trkPts[trkPts.length - 1];
+    if (last && L.latLng(last.lat, last.lon).distanceTo(L.latLng(lat, lon)) < 3) return;   // mínimo 3 m entre puntos
+    trkPts.push({ lat, lon, ele: p.coords.altitude != null ? p.coords.altitude : null, t: p.timestamp || Date.now() });
+    if (!trkLine) trkLine = L.polyline([], { color: '#2563eb', weight: 4, interactive: false, pmIgnore: true }).addTo(medidas);
+    trkLine.setLatLngs(trkPts.map(q => [q.lat, q.lon]));
+    barraTrack();
+  }
+  function trackLimpiar() {   // detiene el GPS y quita la línea en vivo (lo llama también cancelarModo)
+    if (trkId !== null) { try { navigator.geolocation.clearWatch(trkId); } catch (e) {} trkId = null; }
+    if (trkLine) { medidas.removeLayer(trkLine); trkLine = null; }
+    trkPts = []; marcaBoton(false);
+  }
+  function iniciarTrack() {
+    if (modo === 'track') return;
+    if (!navigator.geolocation) { toast('Este navegador no da ubicación'); return; }
+    cancelarModo();
+    modo = 'track'; trkPts = []; trkLine = null; trkT0 = Date.now();
+    map.closePopup();
+    if (window.innerWidth < 700) { const p = document.getElementById('panel'); if (p) p.hidden = true; }
+    marcaBoton(true);
+    trkId = navigator.geolocation.watchPosition(trkFix, e => toast('GPS: ' + e.message, 4000), { enableHighAccuracy: true, maximumAge: 2000, timeout: 30000 });
+    barraTrack();
+  }
+  function cancelarTrack() { trackLimpiar(); modo = null; bar.hidden = true; }
+  function pararTrack() {
+    const pts = trkPts.slice();
+    trackLimpiar(); modo = null;
+    if (pts.length < 2) { bar.hidden = true; toast('Track demasiado corto: necesita al menos 2 puntos', 4000); return; }
+    const l = L.polyline(pts.map(q => [q.lat, q.lon])); l.addTo(map);
+    alCrear(l, 'Track');
+    if (l.feature) {
+      if (!l.feature.properties.nombre) l.feature.properties.nombre = 'Track ' + new Date().toLocaleString('es', { hour: '2-digit', minute: '2-digit' });
+      const f = document.getElementById('fNom'); if (f && !f.value) f.value = l.feature.properties.nombre;
+    }
+    window.__ultimoGPX = { nombre: (l.feature && l.feature.properties.nombre) || 'track', gpx: buildGPX(pts, (l.feature && l.feature.properties.nombre) || 'Track') };
+    barra(`<div class="res">Track guardado ✓</div><div class="sub">${pts.length} puntos · ${fmtLen(distPts(pts))}</div>
+      <button class="pri" onclick="gisHerr.descargarGPX()">⬇ Descargar GPX</button>
+      <button onclick="gisHerr.cerrarBarra()">Cerrar</button>`);
+  }
+  function buildGPX(pts, nombre) {
+    const x = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' }[c]));
+    const seg = pts.map(q => `<trkpt lat="${q.lat.toFixed(7)}" lon="${q.lon.toFixed(7)}">${q.ele != null ? `<ele>${(+q.ele).toFixed(1)}</ele>` : ''}${q.t ? `<time>${new Date(q.t).toISOString()}</time>` : ''}</trkpt>`).join('');
+    return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="GIS SIEN 111" xmlns="http://www.topografix.com/GPX/1/1"><trk><name>${x(nombre)}</name><trkseg>${seg}</trkseg></trk></gpx>`;
+  }
+  function descargarArchivo(nombre, texto, mime) {
+    try {
+      const blob = new Blob([texto], { type: mime || 'application/octet-stream' }), url = URL.createObjectURL(blob);
+      const a = document.createElement('a'); a.href = url; a.download = nombre; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 3000);
+    } catch (e) { toast('No se pudo descargar el archivo: ' + e.message, 5000); }
+  }
+  function descargarGPX() {
+    const g = window.__ultimoGPX; if (!g) { toast('No hay ningún track reciente'); return; }
+    descargarArchivo((g.nombre || 'track').replace(/[\\/:*?"<>|]+/g, '_') + '.gpx', g.gpx, 'application/gpx+xml');
+  }
+  window.gisGPX = { build: buildGPX, descargar: descargarArchivo };
+
   window.gisHerr = {
     puntoCruz,
     cancelar: () => { cancelarModo(); barraResto(); },
-    medir: iniciarMedida, deshacer, terminar: terminarMed, cerrarMedidas
+    medir: iniciarMedida, deshacer, terminar: terminarMed, cerrarMedidas,
+    grabarTrack: iniciarTrack, pararTrack, cancelarTrack, descargarGPX,
+    cerrarBarra: () => { bar.hidden = true; }
   };
 
   /* ---------- Botones en la barra de herramientas ---------- */
@@ -322,6 +397,7 @@
   crear('gisMano', 'draw', 'Dibujar a mano alzada', 'gis-ic-mano', iniciarMano);
   crear('gisMedirDist', 'custom', 'Medir distancia (no se guarda)', 'gis-ic-mdist', () => iniciarMedida('mdist'));
   crear('gisMedirArea', 'custom', 'Medir área (no se guarda)', 'gis-ic-marea', () => iniciarMedida('marea'));
+  crear('gisTrack', 'custom', 'Grabar track GPS (ruta andada → línea + GPX)', 'gis-ic-track', iniciarTrack);
 
   const _applyPermissions = applyPermissions;
   applyPermissions = function () {
@@ -336,9 +412,9 @@
         gisElipse: dibuja, gisMano: dibuja,
         drawCircleMarker: false, drawText: false, cutPolygon: false, rotateMode: false,
         editMode: edita, dragMode: edita, removalMode: edita,
-        customControls: true, gisMedirDist: true, gisMedirArea: true
+        customControls: true, gisMedirDist: true, gisMedirArea: true, gisTrack: dibuja
       });
-      try { T.changeControlOrder(['drawPolyline', 'drawPolygon', 'drawRectangle', 'drawCircle', 'gisElipse', 'gisMano', 'drawMarker']); } catch (e) {}
+      try { T.changeControlOrder(['drawPolyline', 'drawPolygon', 'drawRectangle', 'drawCircle', 'gisElipse', 'gisMano', 'gisTrack', 'drawMarker']); } catch (e) {}
       map.pm.setGlobalOptions({ layerGroup: edita ? drawn : borrGroup, snappable: true });
     } catch (e) { console.warn('toolbar', e); }
   };

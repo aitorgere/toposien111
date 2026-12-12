@@ -278,7 +278,9 @@ const bases = {
   'OpenTopoMap (curvas)': L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', { maxZoom: 17, subdomains: 'abc', attribution: '© OpenTopoMap (CC-BY-SA)' })
 };
 const map = L.map('map', { zoomControl: true, layers: [bases['Mapa base IGN']] }).setView([40.42, -3.70], 9);
-const canvasR = L.canvas({ padding: 0.3 });
+const TACTIL_APP = !!((window.matchMedia && matchMedia('(pointer: coarse)').matches) || L.Browser.mobile);
+const TOQUE_PX = TACTIL_APP ? 22 : 8;   // margen para acertar líneas finas con el dedo
+const canvasR = L.canvas({ padding: 0.3, tolerance: TACTIL_APP ? 10 : 3 });   // capas KML: también más fáciles de tocar
 const drawn = L.featureGroup().addTo(map);       // dibujos de la operación
 const propGroup = L.featureGroup().addTo(map);   // propuestas del personal
 const borrGroup = L.featureGroup().addTo(map);   // mis dibujos sin publicar (privados, en este móvil)
@@ -392,6 +394,59 @@ function prepareLayer(l, kind) {
   if (l._kind === 'main') l.off('pm:edit pm:dragend').on('pm:edit pm:dragend', () => { setDirty(true); renderList(); });
   if (l._kind === 'borr') l.off('pm:edit pm:dragend').on('pm:edit pm:dragend', () => { guardarBorrador(); renderList(); });
 }
+
+/* ===================== Tocar líneas finas con el dedo ===================== */
+// Una línea de 3-4 px es casi imposible de acertar con el dedo. Si el toque no da en ningún elemento, se busca
+// la línea (o el borde de un área) más cercana a menos de ~22 px y se abre su ficha como si se hubiera tocado.
+let ultimoPopupT = 0;
+map.on('popupopen', () => { ultimoPopupT = Date.now(); });
+function modoOcupado() {   // herramientas activas (medir, dibujar, editar, zona sugerida…): el toque es para ellas
+  const pm = map.pm, c = map.getContainer();
+  return c.classList.contains('gis-herr') || c.style.cursor === 'crosshair' ||
+    pm.globalDrawModeEnabled() || pm.globalEditModeEnabled() || pm.globalRemovalModeEnabled() || pm.globalDragModeEnabled() ||
+    (pm.globalCutModeEnabled && pm.globalCutModeEnabled()) || (pm.globalRotateModeEnabled && pm.globalRotateModeEnabled());
+}
+function lineaMasCercana(pt) {
+  let mejor = null, dMin = TOQUE_PX;
+  const caja = L.bounds(pt.subtract([TOQUE_PX, TOQUE_PX]), pt.add([TOQUE_PX, TOQUE_PX]));
+  const revisar = l => {
+    if (l.eachLayer && !l.getLatLngs) { l.eachLayer(revisar); return; }   // grupos (geometrías múltiples de KML)
+    if (!l.getLatLngs || !l._map || (l.options && l.options.interactive === false)) return;
+    const b = l.getBounds(); if (!b.isValid()) return;
+    const pb = L.bounds(map.latLngToContainerPoint(b.getNorthWest()), map.latLngToContainerPoint(b.getSouthEast()));
+    if (!pb.intersects(caja)) return;
+    const cerrada = l instanceof L.Polygon;
+    let anillos = l.getLatLngs();
+    if (!Array.isArray(anillos[0])) anillos = [anillos];
+    else if (Array.isArray(anillos[0][0])) anillos = anillos.flat();
+    anillos.forEach(r => {
+      const px = r.map(ll => map.latLngToContainerPoint(ll)), n = cerrada ? px.length : px.length - 1;
+      for (let i = 0; i < n; i++) {
+        const a = px[i], b2 = px[(i + 1) % px.length], d = L.LineUtil.pointToSegmentDistance(pt, a, b2);
+        if (d < dMin) { dMin = d; mejor = { l, p: L.LineUtil.closestPointOnSegment(pt, a, b2) }; }
+      }
+    });
+  };
+  const grupos = [drawn, propGroup, borrGroup, baseGroup].concat(Object.values(capaLayers)).filter(g => map.hasLayer(g));
+  grupos.forEach(g => g.eachLayer(revisar));
+  return mejor;
+}
+function resaltar(l) {
+  if (!l.setStyle || l._resaltado) return;
+  const w = l.options.weight || 3; l._resaltado = true;
+  l.setStyle({ weight: w + 5 });
+  setTimeout(() => { l._resaltado = false; if (l._map) l.setStyle({ weight: w }); }, 900);
+}
+map.on('click', e => {
+  if (!e.containerPoint || modoOcupado() || Date.now() - ultimoPopupT < 400) return;
+  const t = e.originalEvent && e.originalEvent.target;
+  if (t && t.closest && t.closest('.leaflet-marker-icon, .leaflet-popup, .leaflet-control')) return;
+  const m = lineaMasCercana(e.containerPoint);
+  if (!m) return;
+  const ll = map.containerPointToLatLng(m.p);
+  m.l.fire('click', { latlng: ll, layerPoint: map.latLngToLayerPoint(ll), containerPoint: m.p, originalEvent: e.originalEvent });
+  resaltar(m.l);
+});
 
 /* ===================== Medidas ===================== */
 function firstRing(l) { let r = l.getLatLngs(); while (Array.isArray(r[0])) r = r[0]; return r; }

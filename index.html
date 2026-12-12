@@ -56,6 +56,9 @@
     box-shadow: 0 0 0 4px rgba(37,99,235,.22), 0 1px 4px rgba(0,0,0,.45); }
   .yo .yo-r { position: absolute; left: 0; top: 0; width: 30px; height: 30px; transform-origin: 15px 15px; }
   .yo .yo-r:before { content: ''; position: absolute; left: 9px; top: -7px; border-left: 6px solid transparent; border-right: 6px solid transparent; border-bottom: 13px solid rgba(37,99,235,.9); }
+  .yo .yo-c { position: absolute; left: -35px; top: -35px; width: 100px; height: 100px; transform-origin: 50px 50px; pointer-events: none;
+    background: conic-gradient(from -28deg, rgba(37,99,235,.55) 0deg, rgba(37,99,235,.55) 56deg, transparent 56deg);
+    -webkit-mask: radial-gradient(circle, #000 18%, rgba(0,0,0,.6) 40%, transparent 70%); mask: radial-gradient(circle, #000 18%, rgba(0,0,0,.6) 40%, transparent 70%); }
   #btnLocate.seguir { color: #93c5fd; background: rgba(147,197,253,.2); }
   .tabs button.on { background: #fff; border-bottom: 3px solid #3f6212; }
   .tab { padding: 12px; overflow-y: auto; flex: 1; }

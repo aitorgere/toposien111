@@ -1261,7 +1261,9 @@ function popupYo() {
   const filas = `<tr><td>Precisión</td><td>±${Math.round(f.acc)} m</td></tr>` +
     (c.speed != null && c.speed > 0.5 ? `<tr><td>Velocidad</td><td>${(c.speed * 3.6).toFixed(1)} km/h</td></tr>` : '') +
     (c.altitude != null ? `<tr><td>Altitud GPS</td><td>${Math.round(c.altitude)} m${c.altitudeAccuracy ? ' (±' + Math.round(c.altitudeAccuracy) + ' m)' : ''}</td></tr>` : '');
-  L.popup().setLatLng(f.ll).setContent(`<div class="pop"><b>Mi posición</b><table>${filas}${coordTable(f.ll)}</table></div>`).openOn(map);
+  const r = rumboActual();
+  const ori = r ? `<tr><td>${r.tipo === 'brujula' ? 'Orientación' : 'Rumbo (marcha)'}</td><td><b>${Math.round(r.h)}°</b> · ${Math.round(r.h * 6400 / 360)} mils${r.tipo === 'brujula' ? ' (magnético)' : ''}</td></tr>` : '';
+  L.popup().setLatLng(f.ll).setContent(`<div class="pop"><b>Mi posición</b><table>${ori}${filas}${coordTable(f.ll)}</table></div>`).openOn(map);
 }
 function onFix(p, forzar) {
   const c = p.coords, ll = L.latLng(c.latitude, c.longitude), acc = c.accuracy || 999, t = p.timestamp || Date.now();
@@ -1276,15 +1278,12 @@ function onFix(p, forzar) {
   const col = colorPrecision(acc);
   if (!me) {
     meAcc = L.circle(ll, { radius: acc, color: col, weight: 1, fillOpacity: .1, interactive: false, pmIgnore: true }).addTo(map);
-    me = L.marker(ll, { icon: L.divIcon({ className: 'yo', html: '<div class="yo-r"></div><div class="yo-d"></div>', iconSize: [30, 30], iconAnchor: [15, 15] }),
+    me = L.marker(ll, { icon: L.divIcon({ className: 'yo', html: '<div class="yo-c"></div><div class="yo-r"></div><div class="yo-d"></div>', iconSize: [30, 30], iconAnchor: [15, 15] }),
       zIndexOffset: 900, pmIgnore: true, keyboard: false }).addTo(map).on('click', popupYo);
   } else { me.setLatLng(ll); meAcc.setLatLng(ll).setRadius(acc).setStyle({ color: col }); }
   const el = me.getElement();
-  if (el) {
-    const r = el.querySelector('.yo-r'), d = el.querySelector('.yo-d');
-    if (r) { r.style.display = rumbo == null ? 'none' : ''; if (rumbo != null) r.style.transform = `rotate(${rumbo}deg)`; }
-    if (d) d.style.background = col;
-  }
+  if (el) { const d = el.querySelector('.yo-d'); if (d) d.style.background = col; }
+  pintarRumbo();
   if (centrarAlFix) { map.setView(ll, Math.max(map.getZoom(), 16)); centrarAlFix = false; }
   else if (seguir) map.panTo(ll, { animate: true, duration: 0.5 });
   gpsError = false;
@@ -1324,6 +1323,60 @@ function onFixErr(e) {
   }
   if (centrarAlFix) { toast('Ubicación no disponible: ' + (e && e.message || ''), 5000); centrarAlFix = false; }
 }
+/* ---- Brújula: hacia dónde apunta el móvil (cono azul sobre tu posición) ---- */
+// Parado o andando se usa la brújula; en vehículo (más de ~11 km/h) el rumbo del GPS, porque el metal del coche
+// desvía la brújula. En iPhone hay que dar permiso una vez (se pide al tocar ◎).
+let brujula = null, brujulaT = 0, brujulaAcc = null, brujulaOn = false, brujulaRaf = 0, avisoCalibrar = false;
+function anguloPantalla() {
+  if (screen.orientation && typeof screen.orientation.angle === 'number') return screen.orientation.angle;
+  return typeof window.orientation === 'number' ? window.orientation : 0;
+}
+function onOrient(e) {
+  let h = null;
+  if (typeof e.webkitCompassHeading === 'number' && !isNaN(e.webkitCompassHeading)) { h = e.webkitCompassHeading; brujulaAcc = e.webkitCompassAccuracy; }
+  else if (e.absolute && e.alpha != null) h = 360 - e.alpha;
+  if (h == null || isNaN(h)) return;
+  h = (h + anguloPantalla() + 360) % 360;
+  if (brujula == null || Date.now() - brujulaT > 2000) brujula = h;
+  else { const d = ((h - brujula + 540) % 360) - 180; brujula = (brujula + d * 0.3 + 360) % 360; }   // suavizado (sin temblores)
+  brujulaT = Date.now();
+  if (!avisoCalibrar && brujulaAcc != null && (brujulaAcc < 0 || brujulaAcc > 30)) { avisoCalibrar = true; toast('La brújula está poco precisa: mueve el móvil dibujando un 8 en el aire para calibrarla', 6000); }
+  if (!brujulaRaf) brujulaRaf = requestAnimationFrame(() => { brujulaRaf = 0; pintarRumbo(); });
+}
+function iniciarBrujula(desdeGesto) {
+  const DOE = window.DeviceOrientationEvent;
+  if (brujulaOn || !DOE) return;
+  const escuchar = () => {
+    if (brujulaOn) return; brujulaOn = true;
+    if ('ondeviceorientationabsolute' in window) window.addEventListener('deviceorientationabsolute', onOrient);
+    else window.addEventListener('deviceorientation', onOrient);
+  };
+  if (typeof DOE.requestPermission === 'function') {   // iPhone: el permiso solo se puede pedir al tocar algo
+    if (!desdeGesto) return;
+    DOE.requestPermission().then(r => { if (r === 'granted') { escuchar(); lsSet('gis_brujula', '1'); } }).catch(() => {});
+  } else escuchar();
+}
+// Donde el navegador exige un toque para dar la brújula: arranca sola con el primer toque en la app.
+// En iPhone eso mostraría la pregunta de permiso en cualquier toque, así que la primera vez se pide al tocar ◎.
+const esIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+if (window.DeviceOrientationEvent && typeof DeviceOrientationEvent.requestPermission === 'function' && (!esIOS || lsGet('gis_brujula') === '1')) {
+  const primerToque = () => { document.removeEventListener('touchend', primerToque, true); document.removeEventListener('click', primerToque, true); iniciarBrujula(true); };
+  document.addEventListener('touchend', primerToque, true); document.addEventListener('click', primerToque, true);
+}
+function rumboActual() {
+  const f = myFix, vel = f && f.c ? f.c.speed || 0 : 0;
+  if (f && f.rumbo != null && vel > 3) return { h: f.rumbo, tipo: 'gps' };
+  if (brujula != null && Date.now() - brujulaT < 3000) return { h: brujula, tipo: 'brujula' };
+  if (f && f.rumbo != null && Date.now() - f.t < 10000) return { h: f.rumbo, tipo: 'gps' };
+  return null;
+}
+function pintarRumbo() {
+  const el = me && me.getElement(); if (!el) return;
+  const r = rumboActual(), cono = el.querySelector('.yo-c'), fl = el.querySelector('.yo-r');
+  if (cono) { cono.style.display = r && r.tipo === 'brujula' ? '' : 'none'; if (r && r.tipo === 'brujula') cono.style.transform = `rotate(${r.h}deg)`; }
+  if (fl) { fl.style.display = r && r.tipo === 'gps' ? '' : 'none'; if (r && r.tipo === 'gps') fl.style.transform = `rotate(${r.h}deg)`; }
+}
+setInterval(pintarRumbo, 3000);   // si la brújula deja de dar datos, el cono desaparece
 // Latido: quieto, el GPS apenas manda posiciones; cada minuto se envía la última (o se pide una nueva)
 function latido() {   // devuelve true si ha lanzado ya una sincronización con tu posición
   if (!ME || !ME.ubicacion || !op.id || document.hidden || !navigator.geolocation) return false;
@@ -1335,7 +1388,7 @@ function latido() {   // devuelve true si ha lanzado ya una sincronización con 
 setInterval(latido, 15000);
 function marcarSeguir() { const b = $('btnLocate'); b.classList.toggle('seguir', seguir); b.title = seguir ? 'Siguiendo tu posición · toca para dejar de seguir' : 'Mi posición'; }
 $('btnLocate').onclick = () => {
-  startWatch();
+  startWatch(); iniciarBrujula(true);
   if (!myPos) { centrarAlFix = true; seguir = true; marcarSeguir(); toast('Buscando posición…'); return; }
   seguir = !seguir; marcarSeguir();
   if (seguir) { map.setView(myPos, Math.max(map.getZoom(), 16)); toast('Siguiendo tu posición · mueve el mapa para dejar de seguir', 2500); }
@@ -1444,7 +1497,7 @@ async function entrar(r) {
   $('meTxt').textContent = `${ME.nombre} (${ME.rol})`;
   if (LIBRO_URL) $('lnkUsuarios').href = LIBRO_URL;
   layersCtl.addOverlay(posGroup, 'Personal (ubicación)'); posGroup.addTo(map);
-  startWatch();   // tu posición en el mapa para todos (compartirla depende de tu usuario y de estar en una operación)
+  startWatch(); iniciarBrujula(false);   // tu posición en el mapa para todos (compartirla depende de tu usuario y de estar en una operación)
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) {}   // que el móvil no borre los datos sin conexión
   actualizarShareBar();
   const inicial = ACTIVA || lsGet('gis_ultima');

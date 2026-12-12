@@ -13,9 +13,10 @@
     .gis-ic-mdist { background-image: ${svg("<path d='M4 18L20 6'/><circle cx='4' cy='18' r='1.8' fill='#e11d48' stroke='#e11d48'/><circle cx='20' cy='6' r='1.8' fill='#e11d48' stroke='#e11d48'/><path d='M8 18h3M15 7l1 3'/>")} !important; }
     .gis-ic-marea { background-image: ${svg("<path d='M4 7l7-3 9 6-4 10-11-2z' fill='rgba(225,29,72,.18)' stroke='#e11d48'/><text x='9' y='15' font-size='7' fill='#333' stroke='none' font-family='sans-serif'>m²</text>")} !important; }
     .gis-ic-track { background-image: ${svg("<circle cx='5' cy='18' r='2' fill='#16a34a' stroke='#16a34a'/><circle cx='19' cy='6' r='2' fill='#e11d48' stroke='#e11d48'/><path d='M5 18c5 1 3-7 8-7s2-5 6-5'/>")} !important; }
+    .gis-ic-perfil { background-image: ${svg("<path d='M3 4v16h18'/><path d='M4 17l5-7 4 4 3-5 5 8' fill='rgba(124,45,18,.18)' stroke='#7c2d12'/>")} !important; }
     .gis-ic-track.grabando { animation: gisBlink 1s steps(2) infinite; }
     @keyframes gisBlink { 50% { opacity: .35; } }
-    .leaflet-pm-toolbar .gis-ic-elipse, .leaflet-pm-toolbar .gis-ic-mano, .leaflet-pm-toolbar .gis-ic-mdist, .leaflet-pm-toolbar .gis-ic-marea, .leaflet-pm-toolbar .gis-ic-track { background-size: 22px 22px; background-repeat: no-repeat; background-position: center; }
+    .leaflet-pm-toolbar .gis-ic-elipse, .leaflet-pm-toolbar .gis-ic-mano, .leaflet-pm-toolbar .gis-ic-mdist, .leaflet-pm-toolbar .gis-ic-marea, .leaflet-pm-toolbar .gis-ic-track, .leaflet-pm-toolbar .gis-ic-perfil { background-size: 22px 22px; background-repeat: no-repeat; background-position: center; }
     .leaflet-pm-toolbar.leaflet-pm-custom { margin-top: 14px; }
     #herrBar { position: absolute; top: calc(84px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); z-index: 1050;
       background: rgba(17,24,39,.92); color: #fff; border-radius: 10px; padding: 8px 10px; font-size: 14px; max-width: min(94vw, 520px);
@@ -251,8 +252,10 @@
   /* ---------- Medir distancia y área (no se guardan) ---------- */
   let mPts = [], medLinea = null, medVertices = [];
   const estiloMed = { color: ROJO, weight: 3, dashArray: '7 6', fillColor: ROJO, fillOpacity: .12, interactive: false, pmIgnore: true };
-  function iniciarMedida(tipo) {
+  let modoPerfil = false, ultimoTramo = null;   // perfil de elevación: se marcan los puntos igual que al medir una distancia
+  function iniciarMedida(tipo, perfil) {
     activarModo(tipo);
+    modoPerfil = tipo === 'mdist' && perfil === true;
     mPts = []; medVertices = [];
     medLinea = (tipo === 'marea' ? L.polygon([], estiloMed) : L.polyline([], estiloMed)).addTo(medidas);
     map.on('click', clickMed).on('mousemove', moverMed).on('move', centroMovido);
@@ -278,12 +281,13 @@
     const pts = cursor && mPts.length && cursor.distanceTo(mPts[mPts.length - 1]) > 0.5 ? mPts.concat([cursor]) : mPts;
     medLinea.setLatLngs(pts);
     const t = textoMed(pts, modo), min = modo === 'mdist' ? 2 : 3;
-    const titulo = modo === 'mdist' ? 'Medir distancia' : 'Medir área';
-    const ayuda = !mPts.length ? 'Marca el primer punto' : mPts.length < min ? 'Marca el siguiente punto' : 'Sigue marcando o pulsa Terminar';
+    const titulo = modo === 'mdist' ? (modoPerfil ? '⛰ Perfil de elevación' : 'Medir distancia') : 'Medir área';
+    const fin = modoPerfil ? 'Ver perfil' : 'Terminar';
+    const ayuda = !mPts.length ? (modoPerfil ? 'Marca el punto de inicio' : 'Marca el primer punto') : mPts.length < min ? (modoPerfil ? 'Marca el punto final' : 'Marca el siguiente punto') : `Añade puntos intermedios o pulsa ${fin}`;
     barra(`<div class="sub">${titulo}</div><div class="res">${t ? t.res : '—'}</div><div class="sub">${t && t.sub ? t.sub + ' · ' : ''}${ayuda}</div>
       ${mPts.length ? '' : `<div class="sub">${AYUDA_CRUZ}</div>`}${BTN_CRUZ}<br>
       <button onclick="gisHerr.deshacer()" ${mPts.length ? '' : 'disabled'}>Deshacer</button>
-      <button class="pri" onclick="gisHerr.terminar()" ${mPts.length >= min ? '' : 'disabled'}>Terminar</button>
+      <button class="pri" onclick="gisHerr.terminar()" ${mPts.length >= min ? '' : 'disabled'}>${fin}</button>
       <button onclick="gisHerr.cerrarMedidas()">Cerrar</button>`);
   }
   function deshacer() {
@@ -292,8 +296,10 @@
     pintarMed(TACTIL ? map.getCenter() : null);
   }
   function terminarMed() {
-    const tipo = modo, pts = mPts.slice(), linea = medLinea, t = textoMed(pts, tipo);
+    const tipo = modo, pts = mPts.slice(), linea = medLinea, t = textoMed(pts, tipo), eraPerfil = modoPerfil;
     if (!t) return;
+    modoPerfil = false;
+    if (tipo === 'mdist') ultimoTramo = pts.slice();
     linea.setLatLngs(pts);
     const donde = tipo === 'marea' ? linea.getBounds().getCenter() : pts[pts.length - 1];
     L.tooltip({ permanent: true, direction: 'top', className: 'med-tip', offset: [0, -6] }).setLatLng(donde).setContent(t.res).addTo(medidas);
@@ -303,8 +309,10 @@
     map.doubleClickZoom.enable();
     map.getContainer().classList.remove('gis-herr');
     barra(`<div class="sub">${tipo === 'mdist' ? 'Distancia' : 'Área'}</div><div class="res">${t.res}</div>${t.sub && tipo === 'marea' ? `<div class="sub">${t.sub}</div>` : ''}
-      <button class="pri" onclick="gisHerr.medir('${tipo}')">Otra medición</button>
+      ${tipo === 'mdist' ? '<button class="pri" onclick="gisHerr.perfilUltimo()">⛰ Perfil</button>' : ''}
+      <button class="${tipo === 'mdist' ? '' : 'pri'}" onclick="${eraPerfil ? 'gisHerr.perfil()' : `gisHerr.medir('${tipo}')`}">${eraPerfil ? 'Otro perfil' : 'Otra medición'}</button>
       <button onclick="gisHerr.cerrarMedidas()">Borrar mediciones</button>`);
+    if (eraPerfil && window.gisElev) gisElev.perfil(pts, 'Perfil de elevación');
   }
   function cerrarMedidas() { cancelarModo(); medidas.clearLayers(); bar.hidden = true; }
 
@@ -387,6 +395,8 @@
     cancelar: () => { cancelarModo(); barraResto(); },
     medir: iniciarMedida, deshacer, terminar: terminarMed, cerrarMedidas,
     grabarTrack: iniciarTrack, pararTrack, cancelarTrack, descargarGPX,
+    perfil: () => iniciarMedida('mdist', true),
+    perfilUltimo: () => { if (ultimoTramo && window.gisElev) gisElev.perfil(ultimoTramo, 'Perfil de elevación'); },
     cerrarBarra: () => { bar.hidden = true; }
   };
 
@@ -397,6 +407,7 @@
   crear('gisMano', 'draw', 'Dibujar a mano alzada', 'gis-ic-mano', iniciarMano);
   crear('gisMedirDist', 'custom', 'Medir distancia (no se guarda)', 'gis-ic-mdist', () => iniciarMedida('mdist'));
   crear('gisMedirArea', 'custom', 'Medir área (no se guarda)', 'gis-ic-marea', () => iniciarMedida('marea'));
+  crear('gisPerfil', 'custom', 'Perfil de elevación entre puntos', 'gis-ic-perfil', () => iniciarMedida('mdist', true));
   crear('gisTrack', 'custom', 'Grabar track GPS (ruta andada → línea + GPX)', 'gis-ic-track', iniciarTrack);
 
   const _applyPermissions = applyPermissions;
@@ -412,7 +423,7 @@
         gisElipse: dibuja, gisMano: dibuja,
         drawCircleMarker: false, drawText: false, cutPolygon: false, rotateMode: false,
         editMode: edita, dragMode: edita, removalMode: edita,
-        customControls: true, gisMedirDist: true, gisMedirArea: true, gisTrack: dibuja
+        customControls: true, gisMedirDist: true, gisMedirArea: true, gisPerfil: true, gisTrack: dibuja
       });
       try { T.changeControlOrder(['drawPolyline', 'drawPolygon', 'drawRectangle', 'drawCircle', 'gisElipse', 'gisMano', 'gisTrack', 'drawMarker']); } catch (e) {}
       map.pm.setGlobalOptions({ layerGroup: edita ? drawn : borrGroup, snappable: true });

@@ -52,6 +52,11 @@
   .tabs button { flex: 1 1 0; min-width: 0; padding: 11px 2px; border: 0; background: #f4f4f4; font-weight: 600; font-size: 12.5px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   @media (max-width: 600px) { #panel { width: 100vw; box-shadow: none; } }
   #shareBar.pausa { background: #475569; }
+  .yo .yo-d { position: absolute; left: 8px; top: 8px; width: 14px; height: 14px; border-radius: 50%; background: #2563eb; border: 2px solid #fff;
+    box-shadow: 0 0 0 4px rgba(37,99,235,.22), 0 1px 4px rgba(0,0,0,.45); }
+  .yo .yo-r { position: absolute; left: 0; top: 0; width: 30px; height: 30px; transform-origin: 15px 15px; }
+  .yo .yo-r:before { content: ''; position: absolute; left: 9px; top: -7px; border-left: 6px solid transparent; border-right: 6px solid transparent; border-bottom: 13px solid rgba(37,99,235,.9); }
+  #btnLocate.seguir { color: #93c5fd; background: rgba(147,197,253,.2); }
   .tabs button.on { background: #fff; border-bottom: 3px solid #3f6212; }
   .tab { padding: 12px; overflow-y: auto; flex: 1; }
   label { display: block; font-size: 13px; color: #444; margin: 10px 0 3px; }
@@ -228,5 +233,6 @@
 <script src="config.js"></script>
 <script src="app.js"></script>
 <script src="herramientas.js"></script>
+<script src="relieve.js"></script>
 </body>
 </html>

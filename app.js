@@ -149,6 +149,7 @@ const API_URL = (window.GIS_CONFIG || {}).API_URL || '';
 let TOKEN = lsGet('gis_token');
 let ME = null, ACTIVA = '', LIBRO_URL = '';
 let online = navigator.onLine !== false;
+let ultSync = 0, ultSyncOk = 0, syncOtraVez = false;   // última sincronización intentada / correcta
 function setOnline(v) { if (online !== v) { online = v; updateStatus(); if (v) setTimeout(doSync, 500); } }
 window.addEventListener('online', () => doSync());
 window.addEventListener('offline', () => setOnline(false));
@@ -257,7 +258,9 @@ function resolverConflicto(it) {
 function updateStatus() {
   const el = $('net'); if (!el) return;
   const n = outbox.length;
-  el.textContent = (online ? '' : '⚠ Sin conexión') + (n ? `${online ? '' : ' · '}⏳ ${n} pendiente${n > 1 ? 's' : ''}` : '');
+  const min = ultSyncOk ? Math.floor((Date.now() - ultSyncOk) / 60000) : -1;
+  const hace = min < 1 ? '' : ` · sinc. hace ${min < 60 ? min + ' min' : Math.floor(min / 60) + ' h'}`;
+  el.textContent = (online ? '' : '⚠ Sin conexión' + hace) + (n ? `${online ? '' : ' · '}⏳ ${n} pendiente${n > 1 ? 's' : ''}` : '');
   el.hidden = online && !n;
 }
 
@@ -266,6 +269,8 @@ const ign = (layer, fmt, svc) => L.tileLayer(
   `https://www.ign.es/wmts/${svc}?service=WMTS&request=GetTile&version=1.0.0&format=${fmt}&layer=${layer}` +
   `&tilematrixset=GoogleMapsCompatible&style=default&tilematrix={z}&tilerow={y}&tilecol={x}`,
   { maxZoom: 20, maxNativeZoom: 19, attribution: '© IGN / CNIG' });
+// Teselas de elevación (Terrarium, AWS Open Data): altitudes, perfil de elevación y mapa de relieve (relieve.js)
+const TERRARIUM = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png';
 const bases = {
   'Mapa base IGN': ign('IGNBaseTodo', 'image/jpeg', 'ign-base'),
   'Ortofoto PNOA': ign('OI.OrthoimageCoverage', 'image/jpeg', 'pnoa-ma'),
@@ -281,7 +286,7 @@ const baseGroup = L.featureGroup().addTo(map);   // capa permanente
 const posGroup = L.featureGroup();               // ubicaciones del personal clave
 const gridGroup = L.layerGroup();
 const layersCtl = L.control.layers(bases, {
-  'Nombres y viales (sobre ortofoto)': ign('IGNBaseOrto', 'image/png', 'ign-base'),
+  'Nombres y viales (sobre ortofoto)': ign('IGNBaseOrto', 'image/png', 'ign-base').setZIndex(4),
   'Cuadrícula UTM': gridGroup,
   'Capa permanente': baseGroup,
   'Propuestas': propGroup,
@@ -408,7 +413,8 @@ function measureTxt(l) {
 /* ===================== Popups ===================== */
 function coordTable(ll) {
   const c = coordRows(ll);
-  return `<tr><td>MGRS</td><td class="mono">${c.mgrs}</td></tr><tr><td>UTM</td><td class="mono">${c.utm}</td></tr><tr><td>Lat, lon</td><td class="mono">${c.gd}</td></tr>`;
+  return `<tr><td>MGRS</td><td class="mono">${c.mgrs}</td></tr><tr><td>UTM</td><td class="mono">${c.utm}</td></tr><tr><td>Lat, lon</td><td class="mono">${c.gd}</td></tr>` +
+    `<tr><td>Altitud</td><td class="altv" data-lat="${ll.lat}" data-lng="${ll.lng}">…</td></tr>`;
 }
 function openPopup(l, at) {
   const p = l.feature.properties, cat = catOf(l), k = kindOf(l), kind = l._kind;
@@ -432,6 +438,7 @@ function openPopup(l, at) {
     else if (ME && l._prop.autor === ME.usuario) btns = `<button class="btn del" onclick="quitarProp('${l._prop.id}', 'Retirar')">Retirar mi propuesta</button>`;
   }
   if (k === 'punto') btns = irAHtml(ll) + btns;
+  if (k === 'linea') btns = `<button class="btn" style="background:#7c2d12" onclick="perfilDe(${id})">⛰ Perfil</button>` + btns;
   const _pop = L.popup({ maxWidth: 320 }).setLatLng(ll).setContent(`<div class="pop"><b>${esc(p.nombre || '(sin nombre)')}</b><table>${rows}</table>${fotosHtml(p.fotos)}${btns}</div>`).openOn(map);
   cargarThumbs(_pop.getElement());
 }
@@ -742,7 +749,8 @@ function popupCapa(f, capa, at, l) {
   const p = f.properties || {};
   const ll = l.getLatLng ? l.getLatLng() : at;
   const desc = (p.descripcion || '').slice(0, 600);
-  const cp = (l.getLatLng ? irAHtml(ll) : '') + (puedeEditar() || puedeProponer() ? `<button class="btn sec" onclick="copiarDeCapa('${capa.id}', ${L.stamp(l)})">Copiar a mis dibujos</button>` : '');
+  const esLinea = l.getLatLngs && !(l instanceof L.Polygon);
+  const cp = (l.getLatLng ? irAHtml(ll) : '') + (esLinea ? `<button class="btn" style="background:#7c2d12" onclick="perfilDe(${L.stamp(l)}, '${capa.id}')">⛰ Perfil</button>` : '') + (puedeEditar() || puedeProponer() ? `<button class="btn sec" onclick="copiarDeCapa('${capa.id}', ${L.stamp(l)})">Copiar a mis dibujos</button>` : '');
   L.popup({ maxWidth: 320 }).setLatLng(ll).setContent(`<div class="pop"><b>${esc(p.nombre || '(sin nombre)')}</b>
     <table><tr><td>Capa</td><td>${esc(capa.nombre)}${p.carpeta ? ' › ' + esc(p.carpeta) : ''}</td></tr>${coordTable(ll)}</table>
     ${desc ? `<div class="desc">${esc(desc)}</div>` : ''}${cp}</div>`).openOn(map);
@@ -753,6 +761,19 @@ window.copiarDeCapa = (capaId, stamp) => {
   if (puedeEditar()) { addFeatures([f], drawn, 'main'); setDirty(true); }
   else { addFeatures([f], borrGroup, 'borr'); guardarBorrador(); }
   renderList(); map.closePopup(); toast('Copiado a tus dibujos');
+};
+// Perfil de elevación de una línea (dibujo, track o línea de una capa KML)
+function puntosDeLinea(l) {
+  let ll = l.getLatLngs ? l.getLatLngs() : [];
+  if (ll.length && Array.isArray(ll[0])) ll = ll.reduce((a, b) => (b.length > a.length ? b : a), []);   // multilínea: la parte más larga
+  return ll;
+}
+window.perfilDe = (id, capaId) => {
+  const grupos = capaId ? [capaLayers[capaId]] : [drawn, propGroup, borrGroup, baseGroup];
+  let l = null;
+  grupos.forEach(g => { if (!l && g) l = g.getLayer(id); });
+  if (!l || !window.gisElev) return;
+  gisElev.perfil(puntosDeLinea(l), ((l.feature || {}).properties || {}).nombre || 'Perfil de elevación');
 };
 function loadCapas() {
   Object.values(capaLayers).forEach(g => map.removeLayer(g));
@@ -1014,7 +1035,7 @@ function abrir(id, silent) {
       else if (vista) map.setView(vista.c, vista.z);
       toast(local && !guardadoPendiente(op.id) ? `Sin conexión: versión guardada en el móvil (v${op.version})` : 'Operación abierta: ' + (op.nombre || ''), local ? 4000 : 2500);
     }
-    doSync();
+    if (!latido()) doSync();   // al entrar en una operación tu posición se envía ya, en la misma sincronización
   }).catch(err => toast('No se pudo abrir: ' + err.message, 5000));
   if (isDirty && !silent) { confirmBox('Hay cambios sin guardar. ¿Abrir igualmente?', 'Abrir', go); return Promise.resolve(); }
   return go();
@@ -1172,7 +1193,17 @@ map.on('moveend overlayadd', drawGrid);
 
 /* ===================== Coordenadas en pantalla e ir a coordenada ===================== */
 let lastCoord = '';
-function showCoords(ll, label) { const c = coordRows(ll); lastCoord = c.mgrs; $('coords').innerHTML = `<b>${label}</b> MGRS ${c.mgrs}<br>UTM ${c.utm} · ${c.gd}`; }
+function showCoords(ll, label) { const c = coordRows(ll); lastCoord = c.mgrs; $('coords').innerHTML = `<b>${label}</b> MGRS ${c.mgrs}<br>UTM ${c.utm} · ${c.gd}<span id="cAlt"></span>`; altCoords(ll); }
+// Altitud del centro/cursor: se pide al dejar de mover el mapa (con el detalle acorde al zoom para no gastar datos)
+let altT = null, altSeq = 0;
+function altCoords(ll) {
+  clearTimeout(altT);
+  altT = setTimeout(() => {
+    if (!window.gisElev) return;
+    const s = ++altSeq, z = Math.max(11, Math.min(15, Math.round(map.getZoom()) + 2));
+    gisElev.altitud(ll, z).then(a => { const el = $('cAlt'); if (s === altSeq && el && a != null) el.textContent = ` · ⛰ ${a} m`; });
+  }, 400);
+}
 map.on('move', () => showCoords(map.getCenter(), 'Centro'));
 map.on('mousemove', e => showCoords(e.latlng, 'Cursor'));
 showCoords(map.getCenter(), 'Centro');
@@ -1209,31 +1240,67 @@ window.ptoAqui = () => {
 };
 
 /* ===================== GPS propio y compartir ubicación ===================== */
-let watchId = null, myPos = null, me = null, meAcc = null, centrarAlFix = false, pendingPos = null, lastSent = null;
+// Con la app a la vista el GPS va en continuo y sin posiciones viejas (maximumAge 0): tu punto se mueve al instante.
+// Al ocultar la app (bloquear el móvil, cambiar de app) se apaga para no gastar batería y se reanuda al volver.
+let watchId = null, myPos = null, myFix = null, me = null, meAcc = null, centrarAlFix = false, pendingPos = null, lastSent = null, seguir = false;
+const GPS_OPC = { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 };
 function startWatch() {
-  if (watchId !== null) return;
+  if (watchId !== null || document.hidden) return;
   if (!navigator.geolocation) { toast('Este navegador no da ubicación'); return; }
-  watchId = navigator.geolocation.watchPosition(onFix, onFixErr, { enableHighAccuracy: true, maximumAge: 15000, timeout: 30000 });
+  watchId = navigator.geolocation.watchPosition(onFix, onFixErr, GPS_OPC);
 }
 function stopWatch() { if (watchId !== null) navigator.geolocation.clearWatch(watchId); watchId = null; }
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) stopWatch();
+  else if (ME) { startWatch(); setTimeout(latido, 1500); }
+});
+function colorPrecision(acc) { return acc <= 15 ? '#2563eb' : acc <= 50 ? '#f59e0b' : '#dc2626'; }
+function popupYo() {
+  const f = myFix; if (!f) return;
+  const c = f.c || {};
+  const filas = `<tr><td>Precisión</td><td>±${Math.round(f.acc)} m</td></tr>` +
+    (c.speed != null && c.speed > 0.5 ? `<tr><td>Velocidad</td><td>${(c.speed * 3.6).toFixed(1)} km/h</td></tr>` : '') +
+    (c.altitude != null ? `<tr><td>Altitud GPS</td><td>${Math.round(c.altitude)} m${c.altitudeAccuracy ? ' (±' + Math.round(c.altitudeAccuracy) + ' m)' : ''}</td></tr>` : '');
+  L.popup().setLatLng(f.ll).setContent(`<div class="pop"><b>Mi posición</b><table>${filas}${coordTable(f.ll)}</table></div>`).openOn(map);
+}
 function onFix(p, forzar) {
-  const ll = L.latLng(p.coords.latitude, p.coords.longitude), acc = p.coords.accuracy;
+  const c = p.coords, ll = L.latLng(c.latitude, c.longitude), acc = c.accuracy || 999, t = p.timestamp || Date.now();
+  if (myFix) {
+    if (t < myFix.t) return;   // llega tarde: ya hay una posición más reciente
+    // Filtro de saltos: un fix mucho peor que el anterior, poco después y dentro de su propio error, no mueve el punto
+    if (forzar !== true && acc > Math.max(35, myFix.acc * 2.5) && t - myFix.t < 25000 && ll.distanceTo(myFix.ll) < acc) return;
+  }
+  const rumbo = c.heading != null && !isNaN(c.heading) && (c.speed || 0) > 0.8 ? c.heading : null;
+  myFix = { ll, acc, t, c: { speed: c.speed, altitude: c.altitude, altitudeAccuracy: c.altitudeAccuracy }, rumbo };
   myPos = ll;
+  const col = colorPrecision(acc);
   if (!me) {
-    meAcc = L.circle(ll, { radius: acc, color: '#2563eb', weight: 1, fillOpacity: .1, interactive: false, pmIgnore: true }).addTo(map);
-    me = L.circleMarker(ll, { radius: 7, color: '#fff', weight: 2, fillColor: '#2563eb', fillOpacity: 1, pmIgnore: true }).addTo(map)
-      .on('click', () => L.popup().setLatLng(me.getLatLng()).setContent(`<div class="pop"><b>Mi posición</b><table>${coordTable(me.getLatLng())}</table></div>`).openOn(map));
-  } else { me.setLatLng(ll); meAcc.setLatLng(ll).setRadius(acc); }
-  if (centrarAlFix) { map.setView(ll, Math.max(map.getZoom(), 15)); centrarAlFix = false; }
+    meAcc = L.circle(ll, { radius: acc, color: col, weight: 1, fillOpacity: .1, interactive: false, pmIgnore: true }).addTo(map);
+    me = L.marker(ll, { icon: L.divIcon({ className: 'yo', html: '<div class="yo-r"></div><div class="yo-d"></div>', iconSize: [30, 30], iconAnchor: [15, 15] }),
+      zIndexOffset: 900, pmIgnore: true, keyboard: false }).addTo(map).on('click', popupYo);
+  } else { me.setLatLng(ll); meAcc.setLatLng(ll).setRadius(acc).setStyle({ color: col }); }
+  const el = me.getElement();
+  if (el) {
+    const r = el.querySelector('.yo-r'), d = el.querySelector('.yo-d');
+    if (r) { r.style.display = rumbo == null ? 'none' : ''; if (rumbo != null) r.style.transform = `rotate(${rumbo}deg)`; }
+    if (d) d.style.background = col;
+  }
+  if (centrarAlFix) { map.setView(ll, Math.max(map.getZoom(), 16)); centrarAlFix = false; }
+  else if (seguir) map.panTo(ll, { animate: true, duration: 0.5 });
   gpsError = false;
   actualizarShareBar();
-  if (ME && ME.ubicacion && op.id) {
-    const now = Date.now();
-    if (forzar === true || !lastSent || lastSent.op !== op.id || now - lastSent.t > 55000 || ll.distanceTo(lastSent.ll) > 25) {
-      pendingPos = { lat: ll.lat, lon: ll.lng, acc: Math.round(acc), t: p.timestamp || now, opId: op.id };
-      lastSent = { ll, t: now, op: op.id };
-      doSync();
-    }
+  enviarSiToca(ll, acc, t, forzar === true);
+}
+// Envío al servidor: al moverte (más de ~10 m), si mejora mucho la precisión, o como mínimo cada minuto
+function enviarSiToca(ll, acc, t, forzar) {
+  if (!ME || !ME.ubicacion || !op.id) return;
+  const now = Date.now(), dt = lastSent && lastSent.op === op.id ? now - lastSent.t : Infinity;
+  const mov = lastSent ? ll.distanceTo(lastSent.ll) : Infinity;
+  const mejora = lastSent && lastSent.acc > 30 && acc < lastSent.acc / 2;
+  if (forzar || dt > 60000 || (mov > Math.max(10, acc * 0.8) && dt > 12000) || (mejora && dt > 6000)) {
+    pendingPos = { lat: ll.lat, lon: ll.lng, acc: Math.round(acc), t, opId: op.id };
+    lastSent = { ll, t: now, op: op.id, acc };
+    doSync();
   }
 }
 let gpsError = false;
@@ -1244,19 +1311,36 @@ function actualizarShareBar() {
   if (gpsError) return;
   bar.classList.toggle('err', false);
   bar.classList.toggle('pausa', !op.id);
-  bar.textContent = op.id ? `📡 Compartiendo tu ubicación en «${op.nombre || 'la operación'}» mientras la app esté abierta`
-    : '⏸ Ubicación en pausa: solo se comparte dentro de una operación';
+  const gps = myFix ? ` · GPS ±${Math.round(myFix.acc)} m` : ' · buscando GPS…';
+  bar.textContent = op.id ? `📡 Compartiendo ubicación en «${op.nombre || 'la operación'}»${gps}`
+    : `⏸ Ubicación en pausa (solo se comparte en una operación)${gps}`;
 }
 function onFixErr(e) {
-  if (ME && ME.ubicacion) { gpsError = true; $('shareBar').classList.add('err'); $('shareBar').textContent = '⚠ No se puede obtener tu ubicación (' + e.message + '). Permite la ubicación para esta página.'; }
-  if (centrarAlFix) { toast('Ubicación no disponible: ' + e.message, 5000); centrarAlFix = false; }
+  if (e && e.code === 3) return;   // tiempo agotado: el GPS sigue intentándolo solo
+  if (ME && ME.ubicacion) {
+    gpsError = true; $('shareBar').classList.add('err');
+    $('shareBar').textContent = e && e.code === 1 ? '⚠ Sin permiso de ubicación: actívalo para esta app en los ajustes del móvil'
+      : '⚠ No se puede obtener tu ubicación (' + (e && e.message || 'GPS sin señal') + ')';
+  }
+  if (centrarAlFix) { toast('Ubicación no disponible: ' + (e && e.message || ''), 5000); centrarAlFix = false; }
 }
-// Cada minuto se pide una posición nueva y se envía, aunque la persona esté quieta
-setInterval(() => {
-  if (!ME || !ME.ubicacion || !op.id || document.hidden || !navigator.geolocation) return;
-  navigator.geolocation.getCurrentPosition(p => onFix(p, true), () => {}, { enableHighAccuracy: true, maximumAge: 20000, timeout: 25000 });
-}, 60000);
-$('btnLocate').onclick = () => { if (myPos) map.setView(myPos, Math.max(map.getZoom(), 15)); else { centrarAlFix = true; toast('Buscando posición…'); } startWatch(); };
+// Latido: quieto, el GPS apenas manda posiciones; cada minuto se envía la última (o se pide una nueva)
+function latido() {   // devuelve true si ha lanzado ya una sincronización con tu posición
+  if (!ME || !ME.ubicacion || !op.id || document.hidden || !navigator.geolocation) return false;
+  if (lastSent && lastSent.op === op.id && Date.now() - lastSent.t < 55000) return false;
+  if (myFix && Date.now() - myFix.t < 30000) { enviarSiToca(myFix.ll, myFix.acc, Date.now(), true); return true; }
+  navigator.geolocation.getCurrentPosition(p => onFix(p, true), () => {}, { enableHighAccuracy: true, maximumAge: 10000, timeout: 25000 });
+  return false;
+}
+setInterval(latido, 15000);
+function marcarSeguir() { const b = $('btnLocate'); b.classList.toggle('seguir', seguir); b.title = seguir ? 'Siguiendo tu posición · toca para dejar de seguir' : 'Mi posición'; }
+$('btnLocate').onclick = () => {
+  startWatch();
+  if (!myPos) { centrarAlFix = true; seguir = true; marcarSeguir(); toast('Buscando posición…'); return; }
+  seguir = !seguir; marcarSeguir();
+  if (seguir) { map.setView(myPos, Math.max(map.getZoom(), 16)); toast('Siguiendo tu posición · mueve el mapa para dejar de seguir', 2500); }
+};
+map.on('dragstart', () => { if (seguir) { seguir = false; marcarSeguir(); } });
 
 /* ===================== Personal clave en el mapa ===================== */
 let posData = [], posAhora = Date.now(), posSkew = 0;   // posSkew: hora servidor − hora móvil
@@ -1315,12 +1399,14 @@ window.verPersona = i => {
 /* ===================== Sincronización periódica ===================== */
 let syncBusy = false, syncTimer = null;
 async function doSync() {
-  if (syncBusy || !TOKEN || !ME) return;
-  syncBusy = true;
+  if (!TOKEN || !ME) return;
+  if (syncBusy) { syncOtraVez = true; return; }   // al acabar la actual se lanza otra (p. ej. con una posición nueva)
+  syncBusy = true; ultSync = Date.now();
   try {
     await flushOutbox();
     const pos = pendingPos;
-    const r = JSON.parse(await api('sync', op.id || '', pos));
+    const r = JSON.parse(await rpc('sync', [op.id || '', pos], 15000));
+    ultSyncOk = Date.now();
     if (pendingPos === pos) pendingPos = null;
     if (op.id && r.borrada) toast('Esta operación ya no existe en el servidor', 4000);
     if (op.id && r.version && r.version > (op.version || 0) && !guardadoPendiente(op.id)) {
@@ -1339,6 +1425,7 @@ async function doSync() {
   } finally {
     syncBusy = false; updateStatus();
     if (!online && posData.length) renderPosiciones(posData);
+    if (syncOtraVez) { syncOtraVez = false; setTimeout(doSync, 300); }
   }
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) doSync(); });
@@ -1357,14 +1444,16 @@ async function entrar(r) {
   $('meTxt').textContent = `${ME.nombre} (${ME.rol})`;
   if (LIBRO_URL) $('lnkUsuarios').href = LIBRO_URL;
   layersCtl.addOverlay(posGroup, 'Personal (ubicación)'); posGroup.addTo(map);
-  if (ME.ubicacion) startWatch();
+  startWatch();   // tu posición en el mapa para todos (compartirla depende de tu usuario y de estar en una operación)
+  try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) {}   // que el móvil no borre los datos sin conexión
   actualizarShareBar();
   const inicial = ACTIVA || lsGet('gis_ultima');
   applyPermissions(); renderList(); writeForm();
   if (inicial) abrir(inicial).then(() => { if (!op.id) irALibre(); });
   else irALibre();
   infoAlmacen();
-  clearInterval(syncTimer); syncTimer = setInterval(doSync, 30000);
+  clearInterval(syncTimer);
+  syncTimer = setInterval(() => { if (!document.hidden && Date.now() - ultSync >= (op.id ? 20000 : 40000)) doSync(); }, 5000);   // cada 20 s en operación, 40 s fuera
   doSync();
 }
 function salirLocal(msg) {
@@ -1426,7 +1515,16 @@ document.addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && e.ke
 
 /* ===================== Mapas sin conexión ===================== */
 const TILE_CACHE = 'gis-tiles';
-const DESCARGABLES = { 'Mapa base IGN': 18, 'Ortofoto PNOA': 22, 'Topográfico MTN (IGN)': 25 };  // KB medios por tesela (estimación)
+const REL = 'Relieve y elevación (perfiles y altitud)';
+const DESCARGABLES = { 'Mapa base IGN': 18, 'Ortofoto PNOA': 22, 'Topográfico MTN (IGN)': 25, [REL]: 85 };  // KB medios por tesela (estimación)
+const ZMAX_CAPA = { [REL]: 14 };   // la elevación se guarda hasta el nivel 14 (~9 m en montaña): ocupa 4 veces menos que el 15
+const zCapa = (k, zmax) => Math.min(zmax, ZMAX_CAPA[k] || 99);
+const marcadaPorDefecto = (k, i) => i < 2 || k === REL;
+function estimar(b, zmax, sel) {
+  let tot = 0, kb = 0;
+  sel.forEach(k => { const n = contarTeselas(b, 6, zCapa(k, zmax)); tot += n; kb += n * DESCARGABLES[k]; });
+  return { tot, mb: kb / 1024 };
+}
 function lon2x(lon, z) { return Math.floor((lon + 180) / 360 * 2 ** z); }
 function lat2y(lat, z) { const r = lat * Math.PI / 180; return Math.floor((1 - Math.log(Math.tan(r) + 1 / Math.cos(r)) / Math.PI) / 2 * 2 ** z); }
 function contarTeselas(b, zmin, zmax) {
@@ -1435,11 +1533,12 @@ function contarTeselas(b, zmin, zmax) {
   return n;
 }
 function* urlsTeselas(nombreCapa, b, zmin, zmax) {
-  const lyr = bases[nombreCapa];
+  const rel = nombreCapa === REL, tpl = rel ? TERRARIUM : bases[nombreCapa]._url, opc = rel ? {} : bases[nombreCapa].options;
+  zmax = zCapa(nombreCapa, zmax);
   for (let z = zmin; z <= zmax; z++)
     for (let x = lon2x(b.getWest(), z); x <= lon2x(b.getEast(), z); x++)
       for (let y = lat2y(b.getNorth(), z); y <= lat2y(b.getSouth(), z); y++)
-        yield L.Util.template(lyr._url, L.extend({}, lyr.options, { x, y, z, s: 'a', r: '' }));
+        yield L.Util.template(tpl, L.extend({}, opc, { x, y, z, s: 'a', r: '' }));
 }
 async function infoAlmacen() {
   try {
@@ -1451,7 +1550,7 @@ let descargaCancelada = false;
 function dialogoDescarga() {
   const hayDibujos = drawn.getLayers().length > 0;
   const haySug = !!op.descargaSugerida;
-  const capas = Object.keys(DESCARGABLES).map((k, i) => `<div class="chk"><input type="checkbox" class="dCapa" value="${esc(k)}" id="dc${i}" ${i < 2 ? 'checked' : ''}><label for="dc${i}">${esc(k)}</label></div>`).join('');
+  const capas = Object.keys(DESCARGABLES).map((k, i) => `<div class="chk"><input type="checkbox" class="dCapa" value="${esc(k)}" id="dc${i}" ${marcadaPorDefecto(k, i) ? 'checked' : ''}><label for="dc${i}">${esc(k)}</label></div>`).join('');
   modal(`<h3>Descargar mapas para usar sin conexión</h3>
     <label>Zona</label><select id="dZona">${haySug ? '<option value="sugerida" selected>Zona sugerida por el jefe</option>' : ''}<option value="vista"${haySug ? '' : ' selected'}>Lo que se ve ahora en pantalla</option>${hayDibujos ? '<option value="op">Zona de los dibujos (+2 km alrededor)</option>' : ''}</select>
     ${capas}
@@ -1468,8 +1567,7 @@ function dialogoDescarga() {
   };
   const calc = () => {
     const b = zona(), zmax = +$('dZoom').value, sel = [...document.querySelectorAll('.dCapa:checked')].map(x => x.value);
-    const n = contarTeselas(b, 6, zmax), tot = n * sel.length;
-    const mb = sel.reduce((s, k) => s + n * DESCARGABLES[k], 0) / 1024;
+    const { tot, mb } = estimar(b, zmax, sel);
     $('dEst').textContent = `${tot.toLocaleString('es')} teselas · unos ${Math.round(mb)} MB` + (tot > 40000 ? ' · Demasiado: reduce la zona o el detalle' : '');
     $('dOk').disabled = !sel.length || tot > 40000;
     return { b, zmax, sel };
@@ -1480,23 +1578,36 @@ function dialogoDescarga() {
 }
 async function descargar(b, zmax, sel) {
   try { if (navigator.storage && navigator.storage.persist) await navigator.storage.persist(); } catch (e) {}
-  const total = contarTeselas(b, 6, zmax) * sel.length;
+  let pantalla = null;   // mantiene la pantalla encendida: si se apaga, el móvil corta la descarga
+  try { if (navigator.wakeLock) pantalla = await navigator.wakeLock.request('screen'); } catch (e) {}
+  const total = estimar(b, zmax, sel).tot;
   descargaCancelada = false;
   modal(`<h3>Descargando mapas…</h3><progress id="pBar" max="${total}" value="0" style="width:100%"></progress><p class="muted" id="pTxt">0 / ${total}</p>
-    <p class="muted">Deja la app abierta hasta que termine.</p><button class="btn sec" id="pCancel">Cancelar</button>`);
+    <p class="muted">Deja la app abierta hasta que termine (la pantalla se mantiene encendida). Si se corta, repítela: solo baja lo que falte.</p><button class="btn sec" id="pCancel">Cancelar</button>`);
   $('pCancel').onclick = () => { descargaCancelada = true; };
   const cache = await caches.open(TILE_CACHE);
   const cola = (function* () { for (const k of sel) yield* urlsTeselas(k, b, 6, zmax); })();
   let hechas = 0, fallos = 0, sinEspacio = false;
+  const valida = async r => { if (!r || r.headers.get('X-Gis-Vacia')) return false; const n = +r.headers.get('Content-Length'); return n > 150 || (await r.clone().blob()).size > 150; };
+  const bajar = async url => {
+    for (let intento = 0; intento < 3 && !descargaCancelada; intento++) {
+      const ctrl = new AbortController(), tm = setTimeout(() => ctrl.abort(), 20000);
+      try {
+        const resp = await fetch(url, { mode: 'cors', signal: ctrl.signal });
+        if (resp.ok && await valida(resp)) { await cache.put(url, resp); return true; }
+        if (resp.status === 404) return false;   // no existe esa tesela: no se reintenta
+      } catch (e) { if (e && e.name === 'QuotaExceededError') throw e; }
+      finally { clearTimeout(tm); }
+      await new Promise(r => setTimeout(r, 700 * (intento + 1)));
+    }
+    return false;
+  };
   const worker = async () => {
     for (let r = cola.next(); !r.done; r = cola.next()) {
       if (descargaCancelada || sinEspacio) return;
       const url = r.value;
       try {
-        if (!(await cache.match(url))) {
-          const resp = await fetch(url, { mode: 'cors' });
-          if (resp.ok) await cache.put(url, resp); else fallos++;
-        }
+        if (!(await valida(await cache.match(url))) && !(await bajar(url))) fallos++;
       } catch (e) {
         if (e && e.name === 'QuotaExceededError') sinEspacio = true; else fallos++;
       }
@@ -1508,10 +1619,11 @@ async function descargar(b, zmax, sel) {
     }
   };
   await Promise.all(Array.from({ length: 6 }, worker));
+  try { if (pantalla) await pantalla.release(); } catch (e) {}
   closeModal(); infoAlmacen();
   if (sinEspacio) toast('El móvil se ha quedado sin espacio: descarga parcial', 6000);
-  else if (descargaCancelada) toast(`Descarga cancelada (${hechas} teselas guardadas)`, 4000);
-  else toast(fallos ? `Descarga terminada con ${fallos} teselas fallidas: repítela con buena cobertura` : 'Mapas descargados ✓ Ya puedes usarlos sin conexión', 5000);
+  else if (descargaCancelada) toast(`Descarga cancelada (${hechas} teselas revisadas)`, 4000);
+  else toast(fallos ? `Descarga terminada con ${fallos} teselas fallidas: repítela con buena cobertura (solo bajará las que falten)` : 'Mapas descargados ✓ Ya puedes usarlos sin conexión', 6000);
 }
 function borrarMapas() {
   confirmBox('¿Borrar todos los mapas descargados del móvil?', 'Borrar mapas', async () => {
@@ -1541,7 +1653,7 @@ function definirZonaSugerida() {
   toast('Toca en el mapa la primera esquina de la zona sugerida', 60000);
 }
 function dialogoZonaSugerida(b) {
-  const capas = Object.keys(DESCARGABLES).map((k, i) => `<div class="chk"><input type="checkbox" class="zCapa" value="${esc(k)}" id="zc${i}" ${i < 2 ? 'checked' : ''}><label for="zc${i}">${esc(k)}</label></div>`).join('');
+  const capas = Object.keys(DESCARGABLES).map((k, i) => `<div class="chk"><input type="checkbox" class="zCapa" value="${esc(k)}" id="zc${i}" ${marcadaPorDefecto(k, i) ? 'checked' : ''}><label for="zc${i}">${esc(k)}</label></div>`).join('');
   modal(`<h3>Zona de descarga sugerida</h3>
     <p class="muted">Al abrir esta operación, la tropa podrá descargar justo esta zona con un toque. Podrán seguir descargando otras zonas si lo necesitan.</p>
     ${capas}
@@ -1551,7 +1663,7 @@ function dialogoZonaSugerida(b) {
     <button class="btn sec" id="zCancel">Cancelar</button>`);
   const calc = () => {
     const zmax = +$('zZoom').value, sel = [...document.querySelectorAll('.zCapa:checked')].map(x => x.value);
-    const n = contarTeselas(b, 6, zmax), tot = n * sel.length, mb = sel.reduce((s, k) => s + n * DESCARGABLES[k], 0) / 1024;
+    const { tot, mb } = estimar(b, zmax, sel);
     $('zEst').textContent = `${tot.toLocaleString('es')} teselas · unos ${Math.round(mb)} MB`;
     $('zOk').disabled = !sel.length || tot > 40000;
     return { zmax, sel };
@@ -1571,6 +1683,7 @@ function descargarSugerida() {
   const z = op.descargaSugerida, b = boundsSugerida();
   if (!b) { toast('Esta operación no tiene zona de descarga sugerida'); return; }
   const sel = (z.capas && z.capas.length ? z.capas : Object.keys(DESCARGABLES).slice(0, 2)).filter(k => DESCARGABLES[k]);
+  if (!sel.includes(REL)) sel.push(REL);   // la elevación siempre: perfiles y altitudes sin conexión
   descargar(b, z.zmax || 16, sel);
 }
 

@@ -124,7 +124,11 @@
   const gradienteCSS = () => 'linear-gradient(to right,' + RAMPA.map(([t]) => colorDe(t) + ' ' + Math.round(t * 100) + '%').join(',') + ')';
 
   const FIJA = { lo: 0, hi: 3000 };
-  const rango = (() => { let auto = true; try { auto = lsGet('gis_rel_auto') !== '0'; } catch (e) {} return { lo: 400, hi: 1600, auto }; })();
+  const rango = (() => {   // se recuerda la última escala usada: al abrir, los colores ya salen bien desde el principio
+    let auto = true, lo = 400, hi = 1600;
+    try { auto = lsGet('gis_rel_auto') !== '0'; const g = JSON.parse(lsGet('gis_rel_rango') || 'null'); if (g && g.hi > g.lo) { lo = g.lo; hi = g.hi; } } catch (e) {}
+    return auto ? { lo, hi, auto } : { lo: 0, hi: 3000, auto };
+  })();
 
   async function pintarTesela(cv, c) {
     const z = c.z, zTop = Math.min(z, ZMAX);
@@ -222,6 +226,7 @@
   function aplicarRango(lo, hi) {
     const cambia = Math.round(lo) !== Math.round(rango.lo) || Math.round(hi) !== Math.round(rango.hi);
     rango.lo = lo; rango.hi = hi; pintarLeyenda();
+    if (rango.auto) try { lsSet('gis_rel_rango', JSON.stringify({ lo: Math.round(lo), hi: Math.round(hi) })); } catch (e) {}
     if (cambia) relActivos().forEach(l => l.redraw());
   }
   [relBase, relSup].forEach(l => l.on('load', () => { clearTimeout(tRango); tRango = setTimeout(recalcularRango, 250); }));

@@ -1,7 +1,9 @@
 /* GIS SIEN 111 — service worker: app y mapas disponibles sin conexión.
    Al cambiar cualquier archivo de la app, sube VERSION para que los móviles se actualicen. */
-const VERSION = 'gis-app-v3.7.0';
-const TILE_CACHE = 'gis-tiles';
+const VERSION = 'gis-app-v3.8.0';
+const TILE_CACHE = 'gis-tiles';       // mapas descargados a propósito: no se borran nunca solos
+const NAV_CACHE = 'gis-tiles-nav';    // mapas vistos al navegar: se guardan para sin conexión, con un tope
+const NAV_MAX = 3500;                 // ~70-120 MB como mucho; al pasarlo se borran los más antiguos
 const SHELL = ['./', './index.html', './app.js', './herramientas.js', './relieve.js', './reja.js', './config.js', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 const CDN = [
   'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css',
@@ -11,8 +13,8 @@ const CDN = [
   'https://unpkg.com/leaflet@1.9.4/dist/images/marker-icon.png',
   'https://unpkg.com/leaflet@1.9.4/dist/images/marker-icon-2x.png',
   'https://unpkg.com/leaflet@1.9.4/dist/images/marker-shadow.png',
-  'https://unpkg.com/@geoman-io/leaflet-geoman-free@2/dist/leaflet-geoman.css',
-  'https://unpkg.com/@geoman-io/leaflet-geoman-free@2/dist/leaflet-geoman.js',
+  'https://unpkg.com/@geoman-io/leaflet-geoman-free@2.20.9/dist/leaflet-geoman.css',
+  'https://unpkg.com/@geoman-io/leaflet-geoman-free@2.20.9/dist/leaflet-geoman.js',
   'https://unpkg.com/jszip@3.10.1/dist/jszip.min.js'
 ];
 // Tiempos máximos de espera a la red. Con cobertura mala es mejor tirar de lo guardado que dejar la app colgada.
@@ -34,7 +36,7 @@ self.addEventListener('install', e => {
 
 self.addEventListener('activate', e => {
   e.waitUntil((async () => {
-    for (const k of await caches.keys()) if (k !== VERSION && k !== TILE_CACHE) await caches.delete(k);
+    for (const k of await caches.keys()) if (k !== VERSION && k !== TILE_CACHE && k !== NAV_CACHE) await caches.delete(k);
     await self.clients.claim();
   })());
 });
@@ -72,14 +74,14 @@ function zxy(url) {
   if (m) return { z: +m[1], x: +m[2], y: +m[3], png: true, url: (z2, x2, y2) => ['a', 'b', 'c'].map(s => `https://${s}.tile.opentopomap.org/${z2}/${x2}/${y2}.png`) };
   return null;
 }
-async function ampliar(cache, url) {
+async function ampliar(buscar, url) {
   if (typeof OffscreenCanvas === 'undefined' || typeof createImageBitmap === 'undefined') return null;
   const t = zxy(url); if (!t) return null;
   for (let d = 1; d <= 6 && t.z - d >= 0; d++) {
     const xp = t.x >> d, yp = t.y >> d;
     for (const u of t.url(t.z - d, xp, yp)) {
-      const hit = await cache.match(u);
-      if (!hit || await esVacia(hit)) continue;
+      const hit = await buscar(u);
+      if (!hit) continue;
       try {
         const bmp = await createImageBitmap(await hit.blob());
         const lado = bmp.width / (1 << d), sx = (t.x - (xp << d)) * lado, sy = (t.y - (yp << d)) * lado;
@@ -94,6 +96,30 @@ async function ampliar(cache, url) {
   return null;
 }
 
+// Tesela guardada y buena: primero las descargadas, luego las vistas al navegar
+async function buscarTesela(u) {
+  for (const n of [TILE_CACHE, NAV_CACHE]) {
+    const hit = await (await caches.open(n)).match(u);
+    if (hit && !(await esVacia(hit))) return hit;
+  }
+  return null;
+}
+// Las teselas vistas con cobertura se guardan; cada cierto número se recorta la caché para no llenar el móvil
+let guardadas = 0, recortando = false;
+async function guardarVista(u, r) {
+  try {
+    const c = await caches.open(NAV_CACHE);
+    await c.put(u, r);
+    if (++guardadas % 150 === 0 && !recortando) {
+      recortando = true;
+      try {
+        const ks = await c.keys();
+        if (ks.length > NAV_MAX) for (const k of ks.slice(0, ks.length - Math.floor(NAV_MAX * 0.85))) await c.delete(k);
+      } finally { recortando = false; }
+    }
+  } catch (err) {}
+}
+
 // Si al abrir la app no hay red, durante un rato se sirve todo lo guardado (así nunca se mezclan versiones)
 let soloCacheHasta = 0;
 
@@ -104,19 +130,23 @@ self.addEventListener('fetch', e => {
   if (/script\.google(usercontent)?\.com$/.test(url.hostname)) return;
 
   if (esTesela(url)) { // mapas y elevación: primero el móvil; si no, la red (y se guardan); sin red, ampliación
+    const descarga = req.headers.get('X-Gis-Descarga') === '1';   // la pide «Descargar mapas»: la guarda la propia app
     e.respondWith((async () => {
-      const cache = await caches.open(TILE_CACHE);
-      const hit = await cache.match(req.url);
-      if (hit && !(await esVacia(hit))) return hit;
+      const hit = await buscarTesela(req.url);
+      if (hit) return hit;
+      if (descarga) {   // sin trucos: o la tesela real o un fallo (para que la descarga la reintente)
+        try { const r = await conEspera(req.url, 20000, { mode: 'cors' }); if (r.ok || r.status === 404) return r; } catch (err) {}
+        return new Response('', { status: 504 });
+      }
       try {
         const r = await conEspera(req.url, ESPERA_TESELA, { mode: 'cors' });
-        if (r.ok) { cache.put(req.url, r.clone()).catch(() => {}); return r; }
+        if (r.ok) { guardarVista(req.url, r.clone()); return r; }
       } catch (err) {
         if (err && err.name !== 'AbortError' && navigator.onLine !== false) {   // servidor sin CORS: se pide tal cual (no se guarda)
           try { return await conEspera(req, ESPERA_TESELA); } catch (err2) {}
         }
       }
-      return (await ampliar(cache, url)) || vacia();
+      return (await ampliar(buscarTesela, url)) || vacia();
     })());
     return;
   }

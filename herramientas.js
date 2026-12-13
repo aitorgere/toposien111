@@ -105,7 +105,6 @@
   }
   function cancelarModo() {
     if (!modo) return;
-    if (modo === 'track') trackLimpiar();
     if (modo === 'mano') finMano(true);
     map.off('click', clickElipse).off('mousemove', moverElipse).off('click', clickMed).off('mousemove', moverMed).off('move', centroMovido);
     map.doubleClickZoom.enable();
@@ -119,6 +118,7 @@
     barraResto();
   }
   function barraResto() {
+    if (grabando) { barraTrack(); return; }
     if (medidas.getLayers().length) barra('<button onclick="gisHerr.cerrarMedidas()">Borrar mediciones</button>');
     else bar.hidden = true;
   }
@@ -315,63 +315,121 @@
       <button onclick="gisHerr.cerrarMedidas()">Borrar mediciones</button>`);
     if (eraPerfil && window.gisElev) gisElev.perfil(pts, 'Perfil de elevación');
   }
-  function cerrarMedidas() { cancelarModo(); medidas.clearLayers(); bar.hidden = true; }
+  function cerrarMedidas() { cancelarModo(); medidas.clearLayers(); bar.hidden = true; barraResto(); }
 
   function puntoCruz() {
     const ll = map.getCenter();
     if (modo === 'elipse') clickElipse({ latlng: ll });
     else if (modo === 'mdist' || modo === 'marea') clickMed({ latlng: ll });
   }
-  /* ---------- Grabar track GPS (ruta andada) → línea + GPX ---------- */
-  let trkId = null, trkPts = [], trkLine = null, trkT0 = 0;
+  /* ---------- Grabar track GPS (ruta andada) → línea + GPX ----------
+     Va aparte de las demás herramientas: se puede medir, dibujar o recibir cambios de la operación sin cortar la grabación.
+     Mantiene la pantalla encendida (con la pantalla apagada el móvil para el GPS de la app) y guarda los puntos
+     en el móvil cada poco: si la app se cierra o se reinicia, al volver se ofrece continuar o guardar el track. */
+  const TRK_KEY = 'gis_track_en_curso', TRK_ACC_MAX = 50;
+  const trkGroup = L.featureGroup().addTo(map);
+  let trkId = null, trkPts = [], trkLine = null, trkT0 = 0, grabando = false, trkPantalla = null, trkGuardadoT = 0, trkUltAcc = null;
   function distPts(pts) { let d = 0; for (let i = 1; i < pts.length; i++) d += L.latLng(pts[i - 1].lat, pts[i - 1].lon).distanceTo(L.latLng(pts[i].lat, pts[i].lon)); return d; }
   function fmtDur(ms) { const s = Math.round(ms / 1000), h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), ss = s % 60; return (h ? h + 'h ' : '') + m + 'm ' + (ss < 10 ? '0' : '') + ss + 's'; }
   function marcaBoton(on) { document.querySelectorAll('.gis-ic-track').forEach(e => e.classList.toggle('grabando', on)); }
   function barraTrack() {
-    barra(`<div class="res">● Grabando track</div><div class="sub">${trkPts.length} puntos · ${fmtLen(distPts(trkPts))} · ${fmtDur(Date.now() - trkT0)}</div>
+    if (modo) return;   // la barra la está usando otra herramienta; se vuelve a mostrar al acabar
+    const espera = trkUltAcc != null && trkUltAcc > TRK_ACC_MAX ? ` · esperando GPS preciso (±${Math.round(trkUltAcc)} m)` : '';
+    barra(`<div class="res">● Grabando track</div><div class="sub">${trkPts.length} puntos · ${fmtLen(distPts(trkPts))} · ${fmtDur(Date.now() - trkT0)}${espera}</div>
+      <div class="sub">Deja la app abierta: la pantalla se queda encendida mientras graba</div>
       <button class="pri" onclick="gisHerr.pararTrack()">■ Parar y guardar</button>
       <button onclick="gisHerr.cancelarTrack()">Cancelar</button>`);
   }
-  function trkFix(p) {
-    const lat = p.coords.latitude, lon = p.coords.longitude;
-    const last = trkPts[trkPts.length - 1];
-    if (last && L.latLng(last.lat, last.lon).distanceTo(L.latLng(lat, lon)) < 3) return;   // mínimo 3 m entre puntos
-    trkPts.push({ lat, lon, ele: p.coords.altitude != null ? p.coords.altitude : null, t: p.timestamp || Date.now() });
-    if (!trkLine) trkLine = L.polyline([], { color: '#2563eb', weight: 4, interactive: false, pmIgnore: true }).addTo(medidas);
+  let trkGuardadoN = 0;
+  function trkPersistir(forzar) {
+    if (!grabando || (!forzar && Date.now() - trkGuardadoT < 10000 && trkPts.length - trkGuardadoN < 5)) return;
+    trkGuardadoT = Date.now(); trkGuardadoN = trkPts.length;
+    lsSet(TRK_KEY, JSON.stringify({ t0: trkT0, act: Date.now(), pts: trkPts }));
+  }
+  async function trkPedirPantalla() {
+    try { if (grabando && navigator.wakeLock && !document.hidden && !trkPantalla) { trkPantalla = await navigator.wakeLock.request('screen'); trkPantalla.addEventListener('release', () => { trkPantalla = null; }); } } catch (e) {}
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (!grabando) return;
+    if (document.hidden) trkPersistir(true);
+    else trkPedirPantalla();
+  });
+  window.addEventListener('pagehide', () => trkPersistir(true));
+  document.addEventListener('pointerdown', () => { if (grabando && !trkPantalla) trkPedirPantalla(); }, true);
+  function trkPintar() {
+    if (!trkLine) trkLine = L.polyline([], { color: '#2563eb', weight: 4, interactive: false, pmIgnore: true }).addTo(trkGroup);
     trkLine.setLatLngs(trkPts.map(q => [q.lat, q.lon]));
-    barraTrack();
   }
-  function trackLimpiar() {   // detiene el GPS y quita la línea en vivo (lo llama también cancelarModo)
+  function trkFix(p) {
+    const lat = p.coords.latitude, lon = p.coords.longitude, acc = p.coords.accuracy || 999;
+    trkUltAcc = acc;
+    if (acc > TRK_ACC_MAX) { barraTrack(); return; }   // fix malo (inicio, bajo techo): no ensucia el track
+    const last = trkPts[trkPts.length - 1];
+    // mínimo 3 m entre puntos (más si el GPS va impreciso: así, parado, no se dibuja una maraña)
+    if (last && L.latLng(last.lat, last.lon).distanceTo(L.latLng(lat, lon)) < Math.max(3, acc * 0.4)) { barraTrack(); return; }
+    trkPts.push({ lat, lon, ele: p.coords.altitude != null ? p.coords.altitude : null, t: p.timestamp || Date.now() });
+    trkPintar(); barraTrack(); trkPersistir(false);
+  }
+  function trkGPS() {
+    if (trkId !== null) return;
+    trkId = navigator.geolocation.watchPosition(trkFix, e => { if (e && e.code !== 3) toast('GPS: ' + e.message, 4000); }, { enableHighAccuracy: true, maximumAge: 2000, timeout: 30000 });
+  }
+  function trackLimpiar() {   // detiene el GPS, quita la línea en vivo y olvida lo guardado
     if (trkId !== null) { try { navigator.geolocation.clearWatch(trkId); } catch (e) {} trkId = null; }
-    if (trkLine) { medidas.removeLayer(trkLine); trkLine = null; }
-    trkPts = []; marcaBoton(false);
+    if (trkLine) { trkGroup.removeLayer(trkLine); trkLine = null; }
+    try { if (trkPantalla) trkPantalla.release(); } catch (e) {}
+    trkPantalla = null; trkPts = []; grabando = false; trkUltAcc = null; marcaBoton(false);
+    lsDel(TRK_KEY);
   }
-  function iniciarTrack() {
-    if (modo === 'track') return;
+  function iniciarTrack(continuar) {
+    if (grabando) { barraTrack(); return; }
     if (!navigator.geolocation) { toast('Este navegador no da ubicación'); return; }
-    cancelarModo();
-    modo = 'track'; trkPts = []; trkLine = null; trkT0 = Date.now();
+    if (modo) cancelarModo();
+    grabando = true; trkLine = null;
+    if (continuar && continuar.pts) { trkPts = continuar.pts; trkT0 = continuar.t0 || Date.now(); trkPintar(); }
+    else { trkPts = []; trkT0 = Date.now(); }
     map.closePopup();
     if (window.innerWidth < 700) { const p = document.getElementById('panel'); if (p) p.hidden = true; }
     marcaBoton(true);
-    trkId = navigator.geolocation.watchPosition(trkFix, e => toast('GPS: ' + e.message, 4000), { enableHighAccuracy: true, maximumAge: 2000, timeout: 30000 });
+    trkGPS(); trkPedirPantalla(); trkPersistir(true);
     barraTrack();
   }
-  function cancelarTrack() { trackLimpiar(); modo = null; bar.hidden = true; }
-  function pararTrack() {
-    const pts = trkPts.slice();
-    trackLimpiar(); modo = null;
-    if (pts.length < 2) { bar.hidden = true; toast('Track demasiado corto: necesita al menos 2 puntos', 4000); return; }
+  function cancelarTrack() {
+    const n = trkPts.length;
+    const fin = () => { trackLimpiar(); bar.hidden = true; barraResto(); };
+    if (n < 10) fin(); else confirmBox(`¿Descartar el track grabado (${n} puntos, ${fmtLen(distPts(trkPts))})?`, 'Descartar', fin);
+  }
+  function guardarTrack(pts) {
+    if (pts.length < 2) { bar.hidden = true; barraResto(); toast('Track demasiado corto: necesita al menos 2 puntos', 4000); return; }
     const l = L.polyline(pts.map(q => [q.lat, q.lon])); l.addTo(map);
     alCrear(l, 'Track');
     if (l.feature) {
-      if (!l.feature.properties.nombre) l.feature.properties.nombre = 'Track ' + new Date().toLocaleString('es', { hour: '2-digit', minute: '2-digit' });
+      if (!l.feature.properties.nombre) l.feature.properties.nombre = 'Track ' + new Date(pts[0].t || Date.now()).toLocaleString('es', { hour: '2-digit', minute: '2-digit' });
       const f = document.getElementById('fNom'); if (f && !f.value) f.value = l.feature.properties.nombre;
     }
     window.__ultimoGPX = { nombre: (l.feature && l.feature.properties.nombre) || 'track', gpx: buildGPX(pts, (l.feature && l.feature.properties.nombre) || 'Track') };
     barra(`<div class="res">Track guardado ✓</div><div class="sub">${pts.length} puntos · ${fmtLen(distPts(pts))}</div>
       <button class="pri" onclick="gisHerr.descargarGPX()">⬇ Descargar GPX</button>
       <button onclick="gisHerr.cerrarBarra()">Cerrar</button>`);
+  }
+  function pararTrack() {
+    const pts = trkPts.slice();
+    trackLimpiar();
+    guardarTrack(pts);
+  }
+  // Track que se quedó a medias (la app se cerró, se reinició el móvil…): se ofrece continuar o guardarlo
+  function revisarTrack() {
+    if (grabando) return;
+    let d = null; try { d = JSON.parse(lsGet(TRK_KEY) || 'null'); } catch (e) {}
+    if (!d || !Array.isArray(d.pts) || !d.pts.length) { lsDel(TRK_KEY); return; }
+    if (Date.now() - (d.act || 0) > 24 * 3600e3) { lsDel(TRK_KEY); return; }
+    if (!$('modal').hidden) { setTimeout(revisarTrack, 3000); return; }   // hay otro diálogo abierto: luego
+    window.__trkPendiente = d;
+    modal(`<h3>Track sin terminar</h3><p>Se estaba grabando un track cuando se cerró la app: ${d.pts.length} puntos, ${fmtLen(distPts(d.pts))}, empezado ${hace(d.t0)}.</p>
+      <button class="btn" id="tkSeguir">Continuar grabando</button><button class="btn sec" id="tkGuardar">Guardarlo ya</button><button class="btn del" id="tkTirar">Descartar</button>`);
+    $('tkSeguir').onclick = () => { closeModal(); iniciarTrack(d); };
+    $('tkGuardar').onclick = () => { closeModal(); lsDel(TRK_KEY); guardarTrack(d.pts); };
+    $('tkTirar').onclick = () => { closeModal(); lsDel(TRK_KEY); };
   }
   function buildGPX(pts, nombre) {
     const x = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' }[c]));
@@ -395,10 +453,10 @@
     puntoCruz,
     cancelar: () => { cancelarModo(); barraResto(); },
     medir: iniciarMedida, deshacer, terminar: terminarMed, cerrarMedidas,
-    grabarTrack: iniciarTrack, pararTrack, cancelarTrack, descargarGPX,
+    grabarTrack: () => iniciarTrack(), pararTrack, cancelarTrack, descargarGPX, revisarTrack, grabando: () => grabando,
     perfil: () => iniciarMedida('mdist', true),
     perfilUltimo: () => { if (ultimoTramo && window.gisElev) gisElev.perfil(ultimoTramo, 'Perfil de elevación'); },
-    cerrarBarra: () => { bar.hidden = true; }
+    cerrarBarra: () => { bar.hidden = true; barraResto(); }
   };
 
   /* ---------- Botones en la barra de herramientas ---------- */
@@ -410,7 +468,7 @@
   crear('gisMedirArea', 'custom', 'Medir área (no se guarda)', 'gis-ic-marea', () => iniciarMedida('marea'));
   crear('gisPerfil', 'custom', 'Perfil de elevación entre puntos', 'gis-ic-perfil', () => iniciarMedida('mdist', true));
   crear('gisReja', 'draw', 'Enrejillado: cuadrícula A1, B2, C3… sobre un área', 'gis-ic-reja', () => { if (window.gisReja) gisReja.iniciar(); });
-  crear('gisTrack', 'custom', 'Grabar track GPS (ruta andada → línea + GPX)', 'gis-ic-track', iniciarTrack);
+  crear('gisTrack', 'custom', 'Grabar track GPS (ruta andada → línea + GPX)', 'gis-ic-track', () => iniciarTrack());
 
   const _applyPermissions = applyPermissions;
   applyPermissions = function () {

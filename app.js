@@ -195,11 +195,15 @@ async function flushOutbox() {
       const it = outbox[0];
       try {
         if (it.tipo === 'guardar') await enviarGuardado(it);
-        else if (it.tipo === 'aportacion') { const af = JSON.parse(it.feat); if (af.properties && af.properties.fotos) { await subirFotosDe(af.properties); it.feat = JSON.stringify(af); saveOutbox(); } await api('enviarAportacion', it.opId, it.feat); toast('Solicitud pendiente enviada ✓'); propSig = ''; }
+        else if (it.tipo === 'aportacion') {
+          const af = JSON.parse(it.feat);
+          if (af.properties && af.properties.fotos) { await subirFotosDe(af.properties); const pj = jsonPropuesta(af); it.feat = pj ? pj.json : JSON.stringify(af); saveOutbox(); }
+          await api('enviarAportacion', it.opId, it.feat); toast('Solicitud pendiente enviada ✓'); propSig = '';
+        }
         else if (it.tipo === 'borrarApo') await api('borrarAportacion', it.id);
       } catch (e) {
         if (e.offline) break;
-        if (it.tipo === 'guardar' && /CONFLICTO/.test(e.message)) await resolverConflicto(it);
+        if (it.tipo === 'guardar' && /CONFLICTO/.test(e.message)) { if (!(await yaPublicado(it))) await resolverConflicto(it); }
         else toast('No se pudo enviar un cambio pendiente: ' + e.message, 6000);
       }
       outbox = outbox.filter(x => x.qid !== it.qid);
@@ -237,6 +241,18 @@ async function enviarGuardado(it) {
     applyPermissions(); renderCapList();
   }
   toast(`«${data.nombre}» publicada (cambios hechos sin conexión) ✓`, 4000);
+}
+// Con cobertura mala puede pasar que el guardado llegue al servidor pero la respuesta se pierda: al reintentarlo
+// parece un conflicto, pero lo publicado es justo lo mismo. En ese caso se da por bueno sin preguntar.
+async function yaPublicado(it) {
+  try {
+    const cur = JSON.parse(await api('cargarOperacion', it.opId));
+    if (JSON.stringify(cur.features || null) !== JSON.stringify(it.data.features || null)) return false;
+    cur.id = it.opId; await DB.set('op:' + it.opId, cur);
+    if (op.id === it.opId) { op.version = cur.version; op.modificadoPor = cur.modificadoPor; applyPermissions(); }
+    toast(`«${it.data.nombre}» publicada ✓`, 3000);
+    return true;
+  } catch (e) { return false; }
 }
 function resolverConflicto(it) {
   if (!esAdmin()) {
@@ -525,7 +541,8 @@ function featureForm(l, isNew, isProp) {
     <div style="margin-top:12px"><button class="btn" id="fOk">${isProp ? 'Enviar propuesta' : isNew ? 'Añadir' : 'Guardar'}</button><button class="btn sec" id="fNo">Cancelar</button></div>`);
   const renderFotos = () => {
     const box = $('fFotos'); if (!box) return;
-    box.innerHTML = (p.fotos || []).length ? (p.fotos || []).map((id, i) => `<span class="fwrap"><img class="fthumb" data-foto="${esc(id)}" onclick="verFoto('${esc(id)}')"><button type="button" class="fdel" data-i="${i}">✕</button></span>`).join('') : '<span class="muted">Sin fotos</span>';
+    if (p.fotos) p.fotos = p.fotos.filter(fotoIdOk);
+    box.innerHTML = (p.fotos || []).length ? p.fotos.map((id, i) => `<span class="fwrap"><img class="fthumb" data-foto="${esc(id)}" onclick="verFoto('${esc(id)}')"><button type="button" class="fdel" data-i="${i}">✕</button></span>`).join('') : '<span class="muted">Sin fotos</span>';
     cargarThumbs(box);
     box.querySelectorAll('.fdel').forEach(b => b.onclick = () => { p.fotos.splice(+b.dataset.i, 1); renderFotos(); });
   };
@@ -667,6 +684,34 @@ window.delBorr = id => {
   const l = borrGroup.getLayer(id); if (!l) return;
   confirmBox(`¿Borrar «${l.feature.properties.nombre || catOf(l).n}»?`, 'Borrar', () => { map.closePopup(); borrGroup.removeLayer(l); guardarBorrador(); renderList(); });
 };
+// El servidor guarda cada solicitud en una celda (máx. ~45.000 caracteres). Un track largo no cabe: se simplifica
+// el trazado lo justo (1 m, 2 m, 4 m…) hasta que entre, sin cambiar su forma a la vista.
+const MAX_PROPUESTA = 44000;
+function simplificarGeom(g, tol) {
+  const lat0 = (() => { let c = g.coordinates; while (Array.isArray(c[0])) c = c[0]; return c[1] || 40; })();
+  const kx = 111320 * Math.cos(lat0 * Math.PI / 180), ky = 110540;
+  const linea = (cs, cerrada) => {
+    const pts = cs.map(c => { const p = L.point(c[0] * kx, c[1] * ky); p.c = c; return p; });
+    const r = L.LineUtil.simplify(pts, tol).map(p => [+p.c[0].toFixed(6), +p.c[1].toFixed(6)]);
+    if (cerrada) { if (r.length < 4) return cs; const a = r[0], b = r[r.length - 1]; if (a[0] !== b[0] || a[1] !== b[1]) r.push(a); }
+    return r.length >= 2 ? r : cs;
+  };
+  const t = g.type, c = g.coordinates;
+  if (t === 'LineString') return { type: t, coordinates: linea(c, false) };
+  if (t === 'MultiLineString') return { type: t, coordinates: c.map(x => linea(x, false)) };
+  if (t === 'Polygon') return { type: t, coordinates: c.map(x => linea(x, true)) };
+  if (t === 'MultiPolygon') return { type: t, coordinates: c.map(p => p.map(x => linea(x, true))) };
+  return g;
+}
+function jsonPropuesta(f) {
+  let json = JSON.stringify(f);
+  if (json.length <= MAX_PROPUESTA) return { json, tol: 0 };
+  for (const tol of [0.5, 1, 2, 4, 8, 15, 30, 60]) {
+    json = JSON.stringify(Object.assign({}, f, { geometry: simplificarGeom(f.geometry, tol) }));
+    if (json.length <= MAX_PROPUESTA) return { json, tol };
+  }
+  return null;
+}
 window.publicarBorr = async id => {
   const l = borrGroup.getLayer(id); if (!l || !op.id) return;
   if (l.pm && l.pm.enabled()) l.pm.disable();
@@ -676,10 +721,13 @@ window.publicarBorr = async id => {
   toast('Enviando solicitud…', 10000);
   try {
     await subirFotosDe(f.properties);
-    await api('enviarAportacion', op.id, JSON.stringify(f));
-    quitar(); toast('Solicitud enviada al jefe de sección ✓'); propSig = ''; doSync();
+    const pj = jsonPropuesta(f);
+    if (!pj) { toast('Este dibujo es demasiado grande para enviarlo como solicitud. Divídelo en partes.', 6000); return; }
+    const aviso = pj.tol ? ` (trazado simplificado a ±${pj.tol} m para poder enviarlo)` : '';
+    await api('enviarAportacion', op.id, pj.json);
+    quitar(); toast('Solicitud enviada al jefe de sección ✓' + aviso, aviso ? 5000 : 2500); propSig = ''; doSync();
   } catch (err) {
-    if (err.offline) { enqueue({ tipo: 'aportacion', opId: op.id, feat: JSON.stringify(f) }); quitar(); toast('Sin conexión: la solicitud se enviará al recuperar cobertura', 5000); }
+    if (err.offline) { enqueue({ tipo: 'aportacion', opId: op.id, feat: (jsonPropuesta(f) || { json: JSON.stringify(f) }).json }); quitar(); toast('Sin conexión: la solicitud se enviará al recuperar cobertura', 5000); }
     else toast('No se pudo enviar: ' + err.message, 5000);
   }
 };
@@ -696,8 +744,10 @@ async function fotoDataURL(id) {
   if (d) fotoCache[id] = d;
   return d || null;
 }
+const fotoIdOk = id => /^[\w-]{1,120}$/.test(String(id));   // ids de Drive o local_…: nada más entra en el HTML
 function fotosHtml(fotos) {
-  if (!fotos || !fotos.length) return '';
+  fotos = (fotos || []).filter(fotoIdOk);
+  if (!fotos.length) return '';
   return '<div class="fotos">' + fotos.map(id => `<img class="fthumb" data-foto="${esc(id)}" onclick="verFoto('${esc(id)}')">`).join('') + '</div>';
 }
 function cargarThumbs(scope) {
@@ -1407,7 +1457,7 @@ function onOrient(e) {
   else { const d = ((h - brujula + 540) % 360) - 180; brujula = (brujula + d * 0.3 + 360) % 360; }   // suavizado (sin temblores)
   brujulaT = Date.now();
   if (!avisoCalibrar && brujulaAcc != null && (brujulaAcc < 0 || brujulaAcc > 30)) { avisoCalibrar = true; toast('La brújula está poco precisa: mueve el móvil dibujando un 8 en el aire para calibrarla', 6000); }
-  if (!brujulaRaf) brujulaRaf = requestAnimationFrame(() => { brujulaRaf = 0; pintarRumbo(); });
+  if (!brujulaRaf) brujulaRaf = setTimeout(() => requestAnimationFrame(() => { brujulaRaf = 0; pintarRumbo(); }), 80);   // ~12 veces/s: suave y sin gastar batería de más
 }
 function iniciarBrujula(desdeGesto) {
   const DOE = window.DeviceOrientationEvent;
@@ -1516,7 +1566,8 @@ window.verPersona = i => {
 };
 
 /* ===================== Sincronización periódica ===================== */
-let syncBusy = false, syncTimer = null;
+let syncBusy = false, syncTimer = null, avisoVersion = '';
+function borrEditando() { let e = false; borrGroup.eachLayer(l => { if (l.pm && l.pm.enabled && l.pm.enabled()) e = true; }); return e; }
 async function doSync() {
   if (!TOKEN || !ME) return;
   if (syncBusy) { syncOtraVez = true; return; }   // al acabar la actual se lanza otra (p. ej. con una posición nueva)
@@ -1529,15 +1580,17 @@ async function doSync() {
     if (pendingPos === pos) pendingPos = null;
     if (op.id && r.borrada) toast('Esta operación ya no existe en el servidor', 4000);
     if (op.id && r.version && r.version > (op.version || 0) && !guardadoPendiente(op.id)) {
-      if (!isDirty) { await abrir(op.id, true); toast('Mapa actualizado por ' + r.modificadoPor); }
-      else toast(`${r.modificadoPor} ha publicado cambios. Guarda o recarga.`, 5000);
+      // Con algo a medias (formulario abierto, dibujando, editando, midiendo…) se espera: se recarga en la siguiente
+      const ocupado = pending || !$('modal').hidden || modoOcupado() || borrEditando();
+      if (!isDirty && !ocupado) { await abrir(op.id, true); toast('Mapa actualizado por ' + r.modificadoPor); }
+      else if (isDirty && avisoVersion !== op.id + ':' + r.version) { avisoVersion = op.id + ':' + r.version; toast(`${r.modificadoPor} ha publicado cambios. Guarda o recarga.`, 5000); }
     }
     if (r.aportaciones) renderAportaciones(r.aportaciones);
     if (r.posiciones) renderPosiciones(r.posiciones, r.ahora);
     else if (posData.length) renderPosiciones([], r.ahora);
     if (r.activa !== ACTIVA) {
       ACTIVA = r.activa; refreshTitle();
-      if (ACTIVA && ACTIVA !== op.id && !isDirty && !pending && $('modal').hidden && !esAdmin()) { await abrir(ACTIVA); toast('Se ha activado una operación nueva'); }
+      if (ACTIVA && ACTIVA !== op.id && !isDirty && !pending && $('modal').hidden && !modoOcupado() && !esAdmin()) { await abrir(ACTIVA); toast('Se ha activado una operación nueva'); }
     }
   } catch (e) {
     /* sin conexión: se reintenta en el siguiente ciclo */
@@ -1563,7 +1616,7 @@ async function entrar(r) {
   $('meTxt').textContent = `${ME.nombre} (${ME.rol})`;
   if (LIBRO_URL) $('lnkUsuarios').href = LIBRO_URL;
   layersCtl.addOverlay(posGroup, 'Personal (ubicación)'); posGroup.addTo(map);
-  startWatch(); iniciarBrujula(false);   // tu posición en el mapa para todos (compartirla depende de tu usuario y de estar en una operación)
+  startWatch(); iniciarBrujula(false); pedirPantalla();   // tu posición en el mapa para todos (compartirla depende de tu usuario y de estar en una operación)
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) {}   // que el móvil no borre los datos sin conexión
   actualizarShareBar();
   const inicial = ACTIVA || lsGet('gis_ultima');
@@ -1571,6 +1624,7 @@ async function entrar(r) {
   if (inicial) abrir(inicial).then(() => { if (!op.id) irALibre(); });
   else irALibre();
   infoAlmacen();
+  setTimeout(() => { if (window.gisHerr && gisHerr.revisarTrack) gisHerr.revisarTrack(); }, 2500);   // ¿track a medias?
   clearInterval(syncTimer);
   syncTimer = setInterval(() => { if (!document.hidden && Date.now() - ultSync >= (op.id ? 20000 : 40000)) doSync(); }, 5000);   // cada 20 s en operación, 40 s fuera
   doSync();
@@ -1624,16 +1678,31 @@ $('btnKML').onclick = () => exportar('kml');
 $('btnGeo').onclick = () => exportar('geojson');
 $('btnImport').onclick = () => { modoImport = 'dibujos'; $('fileIn').click(); };
 $('btnCapa').onclick = () => { modoImport = 'capa'; $('fileIn').click(); };
+/* ---- Pantalla siempre encendida (opcional): con la pantalla apagada el móvil para el GPS de la app ---- */
+let pantallaFija = null;
+async function pedirPantalla() {
+  if (lsGet('gis_pantalla') !== '1' || !navigator.wakeLock || document.hidden || pantallaFija) return;
+  try { pantallaFija = await navigator.wakeLock.request('screen'); pantallaFija.addEventListener('release', () => { pantallaFija = null; }); } catch (e) {}
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) setTimeout(pedirPantalla, 300); });
+document.addEventListener('pointerdown', () => { if (!pantallaFija) pedirPantalla(); }, true);   // algunos navegadores solo la dan tras un toque
+if (!navigator.wakeLock) $('pantallaWrap').hidden = true;
+$('chkPantalla').checked = lsGet('gis_pantalla') === '1';
+$('chkPantalla').onchange = e => {
+  lsSet('gis_pantalla', e.target.checked ? '1' : '');
+  if (e.target.checked) { pedirPantalla(); toast('La pantalla no se apagará mientras la app esté abierta', 3500); }
+  else if (pantallaFija) { try { pantallaFija.release(); } catch (err) {} pantallaFija = null; }
+};
 $('chkLabels').onchange = e => {
   showLabels = e.target.checked;
   [drawn, propGroup, baseGroup].forEach(g => g.eachLayer(l => l.feature && styleLayer(l)));
   renderPosiciones(posData, posAhora);
 };
-$('modal').addEventListener('click', e => { if (e.target.id === 'modal' && !pending) closeModal(); });
+$('modal').addEventListener('click', e => { if (e.target.id === 'modal' && !pending && !$('pBar')) closeModal(); });
 document.addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && e.key === 's' && puedeEditar()) { e.preventDefault(); guardar().catch(() => {}); } });
 
 /* ===================== Mapas sin conexión ===================== */
-const TILE_CACHE = 'gis-tiles';
+const TILE_CACHE = 'gis-tiles', NAV_CACHE = 'gis-tiles-nav';   // descargados / vistos al navegar (ver sw.js)
 const REL = 'Relieve y elevación (perfiles y altitud)';
 const DESCARGABLES = { 'Mapa base IGN': 18, 'Ortofoto PNOA': 22, 'Topográfico MTN (IGN)': 25, [REL]: 85 };  // KB medios por tesela (estimación)
 const ZMAX_CAPA = { [REL]: 14 };   // la elevación se guarda hasta el nivel 14 (~9 m en montaña): ocupa 4 veces menos que el 15
@@ -1665,7 +1734,7 @@ async function infoAlmacen() {
     $('almacenInfo').textContent = `Datos guardados en el móvil: ${Math.round(e.usage / 1048576)} MB`;
   } catch (err) { $('almacenInfo').textContent = ''; }
 }
-let descargaCancelada = false;
+let descargaCancelada = false, descargando = false;
 function dialogoDescarga() {
   const hayDibujos = drawn.getLayers().length > 0;
   const haySug = !!op.descargaSugerida;
@@ -1704,15 +1773,19 @@ async function descargar(b, zmax, sel) {
   modal(`<h3>Descargando mapas…</h3><progress id="pBar" max="${total}" value="0" style="width:100%"></progress><p class="muted" id="pTxt">0 / ${total}</p>
     <p class="muted">Deja la app abierta hasta que termine (la pantalla se mantiene encendida). Si se corta, repítela: solo baja lo que falte.</p><button class="btn sec" id="pCancel">Cancelar</button>`);
   $('pCancel').onclick = () => { descargaCancelada = true; };
-  const cache = await caches.open(TILE_CACHE);
+  descargando = true;
+  const cache = await caches.open(TILE_CACHE), vistas = await caches.open(NAV_CACHE);
   const cola = (function* () { for (const k of sel) yield* urlsTeselas(k, b, 6, zmax); })();
   let hechas = 0, fallos = 0, sinEspacio = false;
-  const valida = async r => { if (!r || r.headers.get('X-Gis-Vacia')) return false; const n = +r.headers.get('Content-Length'); return n > 150 || (await r.clone().blob()).size > 150; };
+  const conSW = !!(navigator.serviceWorker && navigator.serviceWorker.controller);
+  // ni la tesela vacía ni una «ampliada» de otro zoom (la que da el service worker sin red) se guardan como buenas
+  const valida = async r => { if (!r || r.headers.get('X-Gis-Vacia') || r.headers.get('X-Gis-Ampliada')) return false; const n = +r.headers.get('Content-Length'); return n > 150 || (await r.clone().blob()).size > 150; };
   const bajar = async url => {
     for (let intento = 0; intento < 3 && !descargaCancelada; intento++) {
       const ctrl = new AbortController(), tm = setTimeout(() => ctrl.abort(), 20000);
       try {
-        const resp = await fetch(url, { mode: 'cors', signal: ctrl.signal });
+        // con el service worker activo se marca como descarga: así no la guarda además en «vistas» (no ocupa doble)
+        const resp = await fetch(url, Object.assign({ mode: 'cors', signal: ctrl.signal }, conSW ? { headers: { 'X-Gis-Descarga': '1' } } : {}));
         if (resp.ok && await valida(resp)) { await cache.put(url, resp); return true; }
         if (resp.status === 404) return false;   // no existe esa tesela: no se reintenta
       } catch (e) { if (e && e.name === 'QuotaExceededError') throw e; }
@@ -1726,7 +1799,11 @@ async function descargar(b, zmax, sel) {
       if (descargaCancelada || sinEspacio) return;
       const url = r.value;
       try {
-        if (!(await valida(await cache.match(url))) && !(await bajar(url))) fallos++;
+        if (!(await valida(await cache.match(url)))) {
+          const vista = await vistas.match(url);   // ya vista al navegar: se pasa a «descargadas» (así no se borra sola)
+          if (await valida(vista)) await cache.put(url, vista);
+          else if (!(await bajar(url))) fallos++;
+        }
       } catch (e) {
         if (e && e.name === 'QuotaExceededError') sinEspacio = true; else fallos++;
       }
@@ -1738,15 +1815,17 @@ async function descargar(b, zmax, sel) {
     }
   };
   await Promise.all(Array.from({ length: 6 }, worker));
+  descargando = false;
   try { if (pantalla) await pantalla.release(); } catch (e) {}
-  closeModal(); infoAlmacen();
+  if ($('pBar')) closeModal();   // solo cierra su propio diálogo
+  infoAlmacen();
   if (sinEspacio) toast('El móvil se ha quedado sin espacio: descarga parcial', 6000);
   else if (descargaCancelada) toast(`Descarga cancelada (${hechas} teselas revisadas)`, 4000);
   else toast(fallos ? `Descarga terminada con ${fallos} teselas fallidas: repítela con buena cobertura (solo bajará las que falten)` : 'Mapas descargados ✓ Ya puedes usarlos sin conexión', 6000);
 }
 function borrarMapas() {
   confirmBox('¿Borrar todos los mapas descargados del móvil?', 'Borrar mapas', async () => {
-    await caches.delete(TILE_CACHE); infoAlmacen(); toast('Mapas borrados');
+    await caches.delete(TILE_CACHE); await caches.delete(NAV_CACHE); infoAlmacen(); toast('Mapas borrados');
   });
 }
 /* ---- Zona de descarga sugerida por el jefe (se guarda dentro de la operación) ---- */

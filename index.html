@@ -14,9 +14,9 @@
 <link rel="icon" href="icon-192.png">
 <script>if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(function (e) { console.warn('SW', e); });</script>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-<link rel="stylesheet" href="https://unpkg.com/@geoman-io/leaflet-geoman-free@2/dist/leaflet-geoman.css">
+<link rel="stylesheet" href="https://unpkg.com/@geoman-io/leaflet-geoman-free@2.20.9/dist/leaflet-geoman.css">
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<script src="https://unpkg.com/@geoman-io/leaflet-geoman-free@2/dist/leaflet-geoman.js"></script>
+<script src="https://unpkg.com/@geoman-io/leaflet-geoman-free@2.20.9/dist/leaflet-geoman.js"></script>
 <script src="https://unpkg.com/jszip@3.10.1/dist/jszip.min.js"></script>
 <style>
   * { box-sizing: border-box; }
@@ -197,6 +197,7 @@
     <p class="muted" id="almacenInfo"></p>
     <h4>Mapa</h4>
     <div class="chk"><input type="checkbox" id="chkLabels" checked><label for="chkLabels">Mostrar nombres en el mapa</label></div>
+    <div class="chk" id="pantallaWrap"><input type="checkbox" id="chkPantalla"><label for="chkPantalla">Mantener la pantalla encendida mientras la app está abierta (con la pantalla apagada el móvil deja de enviar tu ubicación; gasta más batería)</label></div>
   </div>
 
   <div class="tab" id="tEl" hidden><div id="elList"></div></div>
@@ -212,7 +213,7 @@
   <div class="tab" id="tPer" hidden>
     <div class="segm" id="perFiltros"><button data-f="todos" onclick="filtroPos('todos')">Todos</button><button data-f="mandos" onclick="filtroPos('mandos')">Mandos</button><button data-f="pers" onclick="filtroPos('pers')">Personalizado</button></div>
     <div id="perList" class="muted">Cargando…</div>
-    <p class="muted">Ubicación del personal marcado con «Comparte ubicación = SI» que tiene abierta esta misma operación. Se actualiza cada minuto mientras tienen la app abierta; fuera de una operación no se comparte. Gris = más de 10 min sin actualizar. El filtro solo cambia lo que ves tú.</p>
+    <p class="muted">Ubicación del personal marcado con «Comparte ubicación = SI» que tiene abierta esta misma operación. Se actualiza cada minuto mientras tienen la app abierta y la pantalla encendida (con la pantalla apagada el móvil no la envía); fuera de una operación no se comparte. Gris = más de 10 min sin actualizar. El filtro solo cambia lo que ves tú.</p>
   </div>
 
   <div class="tab" id="tAbrir" hidden><div id="opList" class="muted">Cargando…</div></div>

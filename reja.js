@@ -28,7 +28,7 @@
   const colNombre = i => LETRAS[i] || ('C' + (i + 1));
   const esReja = l => !!(l && l.feature && l.feature.properties && l.feature.properties.reja && l.getBounds);
   const oscuro = c => c === '#facc15' || c === '#ffffff';
-  const conf = l => { const r = l.feature.properties.reja; return { cols: Math.max(1, Math.min(MAX_COLS, r.cols | 0 || 1)), filas: Math.max(1, Math.min(MAX_FILAS, r.filas | 0 || 1)), color: r.color || '#111827' }; };
+  const conf = l => { const r = l.feature.properties.reja; return { cols: Math.max(1, Math.min(MAX_COLS, r.cols | 0 || 1)), filas: Math.max(1, Math.min(MAX_FILAS, r.filas | 0 || 1)), color: /^#[0-9a-f]{6}$/i.test(r.color) ? r.color : '#111827' }; };
 
   /* ---------- Geometría ---------- */
   function rejillaDe(l) {

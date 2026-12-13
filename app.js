@@ -1626,7 +1626,7 @@ async function entrar(r) {
   infoAlmacen();
   setTimeout(() => { if (window.gisHerr && gisHerr.revisarTrack) gisHerr.revisarTrack(); }, 2500);   // ¿track a medias?
   clearInterval(syncTimer);
-  syncTimer = setInterval(() => { if (!document.hidden && Date.now() - ultSync >= (op.id ? 20000 : 40000)) doSync(); }, 5000);   // cada 20 s en operación, 40 s fuera
+  syncTimer = setInterval(() => { if (!document.hidden && Date.now() - ultSync >= (op.id ? 15000 : 40000)) doSync(); }, 5000);   // cada 15 s en operación, 40 s fuera
   doSync();
 }
 function salirLocal(msg) {

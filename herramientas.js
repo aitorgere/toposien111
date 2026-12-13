@@ -14,9 +14,10 @@
     .gis-ic-marea { background-image: ${svg("<path d='M4 7l7-3 9 6-4 10-11-2z' fill='rgba(225,29,72,.18)' stroke='#e11d48'/><text x='9' y='15' font-size='7' fill='#333' stroke='none' font-family='sans-serif'>m²</text>")} !important; }
     .gis-ic-track { background-image: ${svg("<circle cx='5' cy='18' r='2' fill='#16a34a' stroke='#16a34a'/><circle cx='19' cy='6' r='2' fill='#e11d48' stroke='#e11d48'/><path d='M5 18c5 1 3-7 8-7s2-5 6-5'/>")} !important; }
     .gis-ic-perfil { background-image: ${svg("<path d='M3 4v16h18'/><path d='M4 17l5-7 4 4 3-5 5 8' fill='rgba(124,45,18,.18)' stroke='#7c2d12'/>")} !important; }
+    .gis-ic-reja { background-image: ${svg("<rect x='3' y='3' width='18' height='18'/><path d='M9 3v18M15 3v18M3 9h18M3 15h18'/><rect x='9' y='9' width='6' height='6' fill='rgba(250,204,21,.7)' stroke='none'/>")} !important; }
     .gis-ic-track.grabando { animation: gisBlink 1s steps(2) infinite; }
     @keyframes gisBlink { 50% { opacity: .35; } }
-    .leaflet-pm-toolbar .gis-ic-elipse, .leaflet-pm-toolbar .gis-ic-mano, .leaflet-pm-toolbar .gis-ic-mdist, .leaflet-pm-toolbar .gis-ic-marea, .leaflet-pm-toolbar .gis-ic-track, .leaflet-pm-toolbar .gis-ic-perfil { background-size: 22px 22px; background-repeat: no-repeat; background-position: center; }
+    .leaflet-pm-toolbar .gis-ic-elipse, .leaflet-pm-toolbar .gis-ic-mano, .leaflet-pm-toolbar .gis-ic-mdist, .leaflet-pm-toolbar .gis-ic-marea, .leaflet-pm-toolbar .gis-ic-track, .leaflet-pm-toolbar .gis-ic-perfil, .leaflet-pm-toolbar .gis-ic-reja { background-size: 22px 22px; background-repeat: no-repeat; background-position: center; }
     .leaflet-pm-toolbar.leaflet-pm-custom { margin-top: 14px; }
     #herrBar { position: absolute; top: calc(84px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); z-index: 1050;
       background: rgba(17,24,39,.92); color: #fff; border-radius: 10px; padding: 8px 10px; font-size: 14px; max-width: min(94vw, 520px);
@@ -408,6 +409,7 @@
   crear('gisMedirDist', 'custom', 'Medir distancia (no se guarda)', 'gis-ic-mdist', () => iniciarMedida('mdist'));
   crear('gisMedirArea', 'custom', 'Medir área (no se guarda)', 'gis-ic-marea', () => iniciarMedida('marea'));
   crear('gisPerfil', 'custom', 'Perfil de elevación entre puntos', 'gis-ic-perfil', () => iniciarMedida('mdist', true));
+  crear('gisReja', 'draw', 'Enrejillado: cuadrícula A1, B2, C3… sobre un área', 'gis-ic-reja', () => { if (window.gisReja) gisReja.iniciar(); });
   crear('gisTrack', 'custom', 'Grabar track GPS (ruta andada → línea + GPX)', 'gis-ic-track', iniciarTrack);
 
   const _applyPermissions = applyPermissions;
@@ -420,12 +422,12 @@
       map.pm.addControls({
         position: 'topleft',
         drawPolyline: dibuja, drawPolygon: dibuja, drawRectangle: dibuja, drawCircle: dibuja, drawMarker: dibuja,
-        gisElipse: dibuja, gisMano: dibuja,
+        gisElipse: dibuja, gisMano: dibuja, gisReja: dibuja,
         drawCircleMarker: false, drawText: false, cutPolygon: false, rotateMode: false,
         editMode: edita, dragMode: edita, removalMode: edita,
         customControls: true, gisMedirDist: true, gisMedirArea: true, gisPerfil: true, gisTrack: dibuja
       });
-      try { T.changeControlOrder(['drawPolyline', 'drawPolygon', 'drawRectangle', 'drawCircle', 'gisElipse', 'gisMano', 'gisTrack', 'drawMarker']); } catch (e) {}
+      try { T.changeControlOrder(['drawPolyline', 'drawPolygon', 'drawRectangle', 'drawCircle', 'gisElipse', 'gisMano', 'gisReja', 'gisTrack', 'drawMarker']); } catch (e) {}
       map.pm.setGlobalOptions({ layerGroup: edita ? drawn : borrGroup, snappable: true });
     } catch (e) { console.warn('toolbar', e); }
   };

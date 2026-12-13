@@ -1,8 +1,8 @@
 /* GIS SIEN 111 — service worker: app y mapas disponibles sin conexión.
    Al cambiar cualquier archivo de la app, sube VERSION para que los móviles se actualicen. */
-const VERSION = 'gis-app-v3.6.3';
+const VERSION = 'gis-app-v3.7.0';
 const TILE_CACHE = 'gis-tiles';
-const SHELL = ['./', './index.html', './app.js', './herramientas.js', './relieve.js', './config.js', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
+const SHELL = ['./', './index.html', './app.js', './herramientas.js', './relieve.js', './reja.js', './config.js', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 const CDN = [
   'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css',
   'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js',

@@ -12,6 +12,7 @@ const CATS = {
   itinerario: { n: 'Itinerario / acceso',          g: 'linea', c: '#0891b2' },
   escape:     { n: 'Ruta de escape',               g: 'linea', c: '#22c55e', d: '10 6' },
   tendido:    { n: 'Tendido de mangueras',         g: 'linea', c: '#1d4ed8', d: '3 6' },
+  reja:       { n: 'Enrejillado (cuadrícula A1, B2…)', g: 'area', c: '#111827' },
   linea:      { n: 'Otra línea',                   g: 'linea', c: '#64748b' },
   agua:       { n: 'Punto de agua',                g: 'punto', c: '#0ea5e9', t: 'PA' },
   pma:        { n: 'PMA',                          g: 'punto', c: '#111827', t: 'PMA' },
@@ -365,6 +366,7 @@ function markerIcon(cat, p, kind) {
 }
 function styleLayer(l) {
   const p = l.feature.properties, cat = catOf(l), kind = l._kind;
+  if (p.reja && window.gisReja && !(l instanceof L.Marker)) { l.unbindTooltip(); gisReja.estilo(l); return; }
   if (l instanceof L.Marker) l.setIcon(markerIcon(cat, p, kind));
   else l.setStyle({
     color: kind === 'prop' ? '#ea580c' : cat.c, fillColor: cat.c, weight: kindOf(l) === 'linea' ? 4 : 3,
@@ -383,6 +385,7 @@ function prepareLayer(l, kind) {
   const p = l.feature.properties;
   Object.keys(p).forEach(k => { if (k[0] === '_') delete p[k]; });
   if (!p.cat || !CATS[p.cat] || CATS[p.cat].g !== kindOf(l)) p.cat = DEF_CAT[kindOf(l)];
+  if (p.reja && kindOf(l) === 'area') p.cat = 'reja'; else if (p.cat === 'reja') p.cat = DEF_CAT[kindOf(l)];
   if (!p.unidad) p.unidad = '—';
   styleLayer(l);
   if (l._gisClick) l.off('click', l._gisClick);
@@ -393,6 +396,7 @@ function prepareLayer(l, kind) {
   l.on('click', l._gisClick);
   if (l._kind === 'main') l.off('pm:edit pm:dragend').on('pm:edit pm:dragend', () => { setDirty(true); renderList(); });
   if (l._kind === 'borr') l.off('pm:edit pm:dragend').on('pm:edit pm:dragend', () => { guardarBorrador(); renderList(); });
+  if (p.reja && window.gisReja) gisReja.preparar(l);
 }
 
 /* ===================== Tocar líneas finas con el dedo ===================== */
@@ -468,7 +472,7 @@ function measureTxt(l) {
 /* ===================== Popups ===================== */
 function coordTable(ll) {
   const c = coordRows(ll);
-  return `<tr><td>MGRS</td><td class="mono">${c.mgrs}</td></tr><tr><td>UTM</td><td class="mono">${c.utm}</td></tr><tr><td>Lat, lon</td><td class="mono">${c.gd}</td></tr>` +
+  return (window.gisReja ? gisReja.filaFicha(ll) : '') + `<tr><td>MGRS</td><td class="mono">${c.mgrs}</td></tr><tr><td>UTM</td><td class="mono">${c.utm}</td></tr><tr><td>Lat, lon</td><td class="mono">${c.gd}</td></tr>` +
     `<tr><td>Altitud</td><td class="altv" data-lat="${ll.lat}" data-lng="${ll.lng}">…</td></tr>`;
 }
 function openPopup(l, at) {
@@ -476,6 +480,7 @@ function openPopup(l, at) {
   const ll = k === 'punto' ? l.getLatLng() : at;
   let rows = `<tr><td>Tipo</td><td>${esc(cat.n)}</td></tr>`;
   if (p.unidad && p.unidad !== '—') rows += `<tr><td>Unidad</td><td>${esc(p.unidad)}</td></tr>`;
+  if (p.reja && window.gisReja) rows += gisReja.filasPopup(l, ll);
   if (k !== 'punto') rows += `<tr><td>${k === 'area' ? 'Superficie' : 'Longitud'}</td><td>${measureTxt(l)}</td></tr>`;
   if (p.notas) rows += `<tr><td>Notas</td><td>${esc(p.notas).replace(/\n/g, '<br>')}</td></tr>`;
   if (p.origen) rows += `<tr><td>Capa</td><td>${esc(p.origen)}</td></tr>`;
@@ -493,6 +498,7 @@ function openPopup(l, at) {
     else if (ME && l._prop.autor === ME.usuario) btns = `<button class="btn del" onclick="quitarProp('${l._prop.id}', 'Retirar')">Retirar mi propuesta</button>`;
   }
   if (k === 'punto') btns = irAHtml(ll) + btns;
+  if (p.reja && window.gisReja) btns = gisReja.botonesPopup(l) + btns;
   if (k === 'linea') btns = `<button class="btn" style="background:#7c2d12" onclick="perfilDe(${id})">⛰ Perfil</button>` + btns;
   const _pop = L.popup({ maxWidth: 320 }).setLatLng(ll).setContent(`<div class="pop"><b>${esc(p.nombre || '(sin nombre)')}</b><table>${rows}</table>${fotosHtml(p.fotos)}${btns}</div>`).openOn(map);
   cargarThumbs(_pop.getElement());
@@ -504,7 +510,7 @@ function irAHtml(ll) {
 /* ===================== Alta / edición de elementos ===================== */
 function featureForm(l, isNew, isProp) {
   const p = l.feature.properties, k = kindOf(l);
-  const opts = Object.entries(CATS).filter(([, c]) => c.g === k).map(([key, c]) => `<option value="${key}" ${key === p.cat ? 'selected' : ''}>${esc(c.n)}</option>`).join('');
+  const opts = Object.entries(CATS).filter(([key, c]) => c.g === k && (key === 'reja') === !!p.reja).map(([key, c]) => `<option value="${key}" ${key === p.cat ? 'selected' : ''}>${esc(c.n)}</option>`).join('');
   const uopts = UNIDADES.map(u => `<option ${u === p.unidad ? 'selected' : ''}>${esc(u)}</option>`).join('');
   const med = k === 'punto' ? coordRows(l.getLatLng()).mgrs : measureTxt(l);
   const esBorr = isProp === 'borr'; if (esBorr) isProp = false;
@@ -1204,7 +1210,8 @@ function buildKML() {
     else if (g.type === 'Polygon') geom = `<Polygon><outerBoundaryIs>${ring(g.coordinates[0])}</outerBoundaryIs>${g.coordinates.slice(1).map(r => `<innerBoundaryIs>${ring(r)}</innerBoundaryIs>`).join('')}</Polygon>`;
     const cat = CATS[p.cat] || {};
     const desc = [cat.n, p.unidad && p.unidad !== '—' ? 'Unidad: ' + p.unidad : '', p.notas].filter(Boolean).join('\n');
-    return `<Placemark><name>${xmlEsc(p.nombre || cat.n || '')}</name><description>${xmlEsc(desc)}</description><styleUrl>#${p.cat}</styleUrl>
+    const casillas = p.reja && window.gisReja ? gisReja.kmlCasillas(f) : '';
+    return casillas + `<Placemark><name>${xmlEsc(p.nombre || cat.n || '')}</name><description>${xmlEsc(desc)}</description><styleUrl>#${p.cat}</styleUrl>
 <ExtendedData><Data name="cat"><value>${xmlEsc(p.cat)}</value></Data><Data name="unidad"><value>${xmlEsc(p.unidad)}</value></Data><Data name="notas"><value>${xmlEsc(p.notas)}</value></Data></ExtendedData>${geom}</Placemark>`;
   }).join('\n');
   return `<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>${xmlEsc(op.nombre || 'Operación')}</name><description>${xmlEsc(op.notas || '')}</description>${styles}\n${pms}\n</Document></kml>`;
@@ -1248,7 +1255,8 @@ map.on('moveend overlayadd', drawGrid);
 
 /* ===================== Coordenadas en pantalla e ir a coordenada ===================== */
 let lastCoord = '';
-function showCoords(ll, label) { const c = coordRows(ll); lastCoord = c.mgrs; $('coords').innerHTML = `<b>${label}</b> MGRS ${c.mgrs}<br>UTM ${c.utm} · ${c.gd}<span id="cAlt"></span>`; altCoords(ll); }
+function showCoords(ll, label) { const c = coordRows(ll); lastCoord = c.mgrs; const cas = window.gisReja ? gisReja.texto(ll) : '';
+  $('coords').innerHTML = `<b>${label}</b>${cas ? ' ▦ <b>' + esc(cas) + '</b> ·' : ''} MGRS ${c.mgrs}<br>UTM ${c.utm} · ${c.gd}<span id="cAlt"></span>`; altCoords(ll); }
 // Altitud del centro/cursor: se pide al dejar de mover el mapa (con el detalle acorde al zoom para no gastar datos)
 let altT = null, altSeq = 0;
 function altCoords(ll) {
@@ -1268,9 +1276,12 @@ $('coords').onclick = () => {
 };
 let gotoMarker = null;
 $('btnGoto').onclick = () => {
-  modal(`<h3>Ir a coordenada</h3><p class="muted">MGRS (30T VK 40300 74257), UTM (30T 440300 4474257) o lat, lon (40.4168, -3.7038)</p>
+  const hayRejas = window.gisReja && (() => { let n = 0; [drawn, borrGroup, propGroup, baseGroup].forEach(g => g.eachLayer(l => { if (gisReja.esReja(l)) n++; })); return n; })();
+  modal(`<h3>Ir a coordenada${hayRejas ? ' o casilla' : ''}</h3><p class="muted">${hayRejas ? 'Casilla del enrejillado (C4), ' : ''}MGRS (30T VK 40300 74257), UTM (30T 440300 4474257) o lat, lon (40.4168, -3.7038)</p>
     <input type="text" id="gIn" autocomplete="off"><button class="btn" id="gOk">Ir</button><button class="btn sec" onclick="closeModal()">Cancelar</button>`);
   const go = () => {
+    const v = $('gIn').value;
+    if (window.gisReja && gisReja.parse(v) && gisReja.ir(v)) { closeModal(); return; }
     const r = parseCoord($('gIn').value);
     if (!r || isNaN(r.lat) || isNaN(r.lon) || Math.abs(r.lat) > 90 || Math.abs(r.lon) > 180) { toast('Coordenada no reconocida'); return; }
     closeModal();

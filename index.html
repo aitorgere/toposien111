@@ -13,11 +13,11 @@
 <link rel="apple-touch-icon" href="icon-192.png">
 <link rel="icon" href="icon-192.png">
 <script>if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(function (e) { console.warn('SW', e); });</script>
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-<link rel="stylesheet" href="https://unpkg.com/@geoman-io/leaflet-geoman-free@2.20.9/dist/leaflet-geoman.css">
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<script src="https://unpkg.com/@geoman-io/leaflet-geoman-free@2.20.9/dist/leaflet-geoman.js"></script>
-<script src="https://unpkg.com/jszip@3.10.1/dist/jszip.min.js"></script>
+<link rel="stylesheet" href="lib/leaflet/leaflet.css">
+<link rel="stylesheet" href="lib/geoman/leaflet-geoman.css">
+<script src="lib/leaflet/leaflet.js"></script>
+<script src="lib/geoman/leaflet-geoman.js"></script>
+<script src="lib/jszip/jszip.min.js"></script>
 <style>
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; font-family: -apple-system, system-ui, Segoe UI, Roboto, sans-serif; font-size: 15px; }
@@ -27,6 +27,8 @@
     padding: 0 8px; background: #1f2d1f; color: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.4); }
   #topbar button { background: transparent; border: 0; color: #fff; font-size: 22px; width: 40px; height: 40px; cursor: pointer; border-radius: 6px; }
   #topbar button:active { background: rgba(255,255,255,.15); }
+  #topbar button[hidden] { display: none; }
+  #elBuscar { width: 100%; padding: 8px; font-size: 16px; border: 1px solid #bbb; border-radius: 6px; margin-bottom: 6px; }
   #opTitle { flex: 1; min-width: 0; line-height: 1.15; }
   #opName { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: block; }
   #opMode { font-size: 11px; opacity: .8; }
@@ -130,6 +132,7 @@
 <div id="topbar">
   <button id="btnMenu" title="Menú">☰</button>
   <div id="opTitle"><span id="opName">GIS SIEN 111<span id="dirty" hidden> ●</span></span><span id="opMode"></span><span id="net" hidden></span><span id="pub" hidden></span></div>
+  <button id="btnUndo" title="Deshacer el último cambio" onclick="deshacer()" hidden>↶</button>
   <button id="btnGoto" title="Ir a coordenada">⌖</button>
   <button id="btnLocate" title="Mi posición">◎</button>
 </div>
@@ -203,7 +206,7 @@
     <div class="chk" id="pantallaWrap"><input type="checkbox" id="chkPantalla"><label for="chkPantalla">Mantener la pantalla encendida mientras la app está abierta (con la pantalla apagada el móvil deja de enviar tu ubicación; gasta más batería)</label></div>
   </div>
 
-  <div class="tab" id="tEl" hidden><div id="elList"></div></div>
+  <div class="tab" id="tEl" hidden><input type="search" id="elBuscar" placeholder="Buscar por nombre, tipo, unidad o notas…" autocomplete="off"><div id="elList"></div></div>
 
   <div class="tab" id="tCapas" hidden>
     <div id="capList"></div>
@@ -238,6 +241,11 @@
 <input type="file" id="fileIn" accept=".kml,.kmz,.gpx,.geojson,.json" hidden>
 
 <script src="config.js"></script>
+<script src="nucleo.js"></script>
+<script src="mapa.js"></script>
+<script src="capas.js"></script>
+<script src="operaciones.js"></script>
+<script src="posicion.js"></script>
 <script src="app.js"></script>
 <script src="herramientas.js"></script>
 <script src="relieve.js"></script>

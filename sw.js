@@ -1,21 +1,16 @@
 /* GIS SIEN 111 — service worker: app y mapas disponibles sin conexión.
    Al cambiar cualquier archivo de la app, sube VERSION para que los móviles se actualicen. */
-const VERSION = 'gis-app-v3.8.3';
+const VERSION = 'gis-app-v3.9.0';
 const TILE_CACHE = 'gis-tiles';       // mapas descargados a propósito: no se borran nunca solos
 const NAV_CACHE = 'gis-tiles-nav';    // mapas vistos al navegar: se guardan para sin conexión, con un tope
 const NAV_MAX = 3500;                 // ~70-120 MB como mucho; al pasarlo se borran los más antiguos
-const SHELL = ['./', './index.html', './app.js', './herramientas.js', './relieve.js', './reja.js', './config.js', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
-const CDN = [
-  'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css',
-  'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js',
-  'https://unpkg.com/leaflet@1.9.4/dist/images/layers.png',
-  'https://unpkg.com/leaflet@1.9.4/dist/images/layers-2x.png',
-  'https://unpkg.com/leaflet@1.9.4/dist/images/marker-icon.png',
-  'https://unpkg.com/leaflet@1.9.4/dist/images/marker-icon-2x.png',
-  'https://unpkg.com/leaflet@1.9.4/dist/images/marker-shadow.png',
-  'https://unpkg.com/@geoman-io/leaflet-geoman-free@2.20.9/dist/leaflet-geoman.css',
-  'https://unpkg.com/@geoman-io/leaflet-geoman-free@2.20.9/dist/leaflet-geoman.js',
-  'https://unpkg.com/jszip@3.10.1/dist/jszip.min.js'
+const SHELL = ['./', './index.html', './nucleo.js', './mapa.js', './capas.js', './operaciones.js', './posicion.js', './app.js', './herramientas.js', './relieve.js', './reja.js', './config.js', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
+// Librerías del mapa (Leaflet 1.9.4, Geoman 2.20.9, JSZip 3.10.1): van dentro de la app, ya no dependen de unpkg.com
+const LIBS = [
+  './lib/leaflet/leaflet.css', './lib/leaflet/leaflet.js',
+  './lib/leaflet/images/layers.png', './lib/leaflet/images/layers-2x.png', './lib/leaflet/images/marker-icon.png',
+  './lib/leaflet/images/marker-icon-2x.png', './lib/leaflet/images/marker-shadow.png',
+  './lib/geoman/leaflet-geoman.css', './lib/geoman/leaflet-geoman.js', './lib/jszip/jszip.min.js'
 ];
 // Tiempos máximos de espera a la red. Con cobertura mala es mejor tirar de lo guardado que dejar la app colgada.
 const ESPERA_APP = 3500, ESPERA_TESELA = 9000;
@@ -23,12 +18,12 @@ const ESPERA_APP = 3500, ESPERA_TESELA = 9000;
 const VACIA = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII='), c => c.charCodeAt(0));
 const vacia = () => new Response(VACIA, { headers: { 'Content-Type': 'image/png', 'X-Gis-Vacia': '1' } });
 
-// Guarda las librerías externas que falten. Devuelve las que no se han podido descargar.
+// Comprueba que las librerías están guardadas y reintenta las que falten. Devuelve las que no se han podido guardar.
 async function cachearLibs() {
   const c = await caches.open(VERSION), faltan = [];
-  await Promise.all(CDN.map(async u => {
+  await Promise.all(LIBS.map(async u => {
     if (await c.match(u)) return;
-    try { const r = await fetch(u, { mode: 'cors' }); if (r.ok) { await c.put(u, r); return; } } catch (err) {}
+    try { const r = await fetch(new Request(u, { cache: 'reload' })); if (r.ok) { await c.put(u, r); return; } } catch (err) {}
     faltan.push(u);
   }));
   return faltan;
@@ -37,8 +32,7 @@ async function cachearLibs() {
 self.addEventListener('install', e => {
   e.waitUntil((async () => {
     const c = await caches.open(VERSION);
-    await c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' })));
-    await cachearLibs();
+    await c.addAll(SHELL.concat(LIBS).map(u => new Request(u, { cache: 'reload' })));
     await self.skipWaiting();
   })());
 });
@@ -174,6 +168,19 @@ self.addEventListener('fetch', e => {
       } catch (err) {}
       soloCacheHasta = Date.now() + 60000;
       return (await caches.match('./index.html', { ignoreSearch: true })) || (await caches.match('./', { ignoreSearch: true })) || fetch(req);
+    })());
+    return;
+  }
+
+  // Librerías (no cambian nunca: si cambian, cambia la carpeta): primero lo guardado, así abre igual de rápido sin cobertura
+  if (url.origin === self.location.origin && url.pathname.includes('/lib/')) {
+    e.respondWith((async () => {
+      const c = await caches.open(VERSION);
+      const hit = await c.match(req, { ignoreSearch: true });
+      if (hit) return hit;
+      const r = await fetch(req);
+      if (r.ok) c.put(req, r.clone()).catch(() => {});
+      return r;
     })());
     return;
   }

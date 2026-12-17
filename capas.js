@@ -26,7 +26,8 @@ function popupCapa(f, capa, at, l) {
   const ll = l.getLatLng ? l.getLatLng() : at;
   const desc = (p.descripcion || '').slice(0, 600);
   const esLinea = l.getLatLngs && !(l instanceof L.Polygon);
-  const cp = (l.getLatLng ? irAHtml(ll) : '') + (esLinea ? `<button class="btn" style="background:#7c2d12" onclick="perfilDe(${L.stamp(l)}, '${capa.id}')">⛰ Perfil</button>` : '') + (puedeEditar() || puedeProponer() ? `<button class="btn sec" onclick="copiarDeCapa('${capa.id}', ${L.stamp(l)})">Copiar a mis dibujos</button>` : '');
+  const cp = (l.getLatLng ? irAHtml(ll) : '') + (esLinea ? `<button class="btn" style="background:#7c2d12" onclick="perfilDe(${L.stamp(l)}, '${capa.id}')">⛰ Perfil</button>` : '') +
+    `<button class="btn" style="background:#065f46" onclick="exportarElemento(${L.stamp(l)}, '${capa.id}')">📤 Exportar</button>` + (puedeEditar() || puedeProponer() ? `<button class="btn sec" onclick="copiarDeCapa('${capa.id}', ${L.stamp(l)})">Copiar a mis dibujos</button>` : '');
   L.popup({ maxWidth: 320 }).setLatLng(ll).setContent(`<div class="pop"><b>${esc(p.nombre || '(sin nombre)')}</b>
     <table><tr><td>Capa</td><td>${esc(capa.nombre)}${p.carpeta ? ' › ' + esc(p.carpeta) : ''}</td></tr>${coordTable(ll)}</table>
     ${desc ? `<div class="desc">${esc(desc)}</div>` : ''}${cp}</div>`).openOn(map);

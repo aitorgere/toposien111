@@ -255,8 +255,8 @@ function cargarBase() {
 /* ===================== Exportar ===================== */
 function kmlColor(hex, alpha) { const h = hex.replace('#', ''); return alpha + h.slice(4, 6) + h.slice(2, 4) + h.slice(0, 2); }
 function xmlEsc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' }[c])); }
-function buildKML() {
-  const fc = toGeoJSON();
+function buildKML(fc, nombreDoc) {
+  fc = fc || toGeoJSON();
   const styles = Object.entries(CATS).map(([k, c]) => `<Style id="${k}"><IconStyle><color>${kmlColor(c.c, 'ff')}</color></IconStyle><LineStyle><color>${kmlColor(c.c, 'ff')}</color><width>3</width></LineStyle><PolyStyle><color>${kmlColor(c.c, '40')}</color></PolyStyle></Style>`).join('');
   const cs = arr => arr.map(c => c[0].toFixed(6) + ',' + c[1].toFixed(6)).join(' ');
   const ring = r => { const rr = r.slice(); const a = rr[0], b = rr[rr.length - 1]; if (a[0] !== b[0] || a[1] !== b[1]) rr.push(a); return `<LinearRing><coordinates>${cs(rr)}</coordinates></LinearRing>`; };
@@ -271,8 +271,97 @@ function buildKML() {
     return casillas + `<Placemark><name>${xmlEsc(p.nombre || cat.n || '')}</name><description>${xmlEsc(desc)}</description><styleUrl>#${p.cat}</styleUrl>
 <ExtendedData><Data name="cat"><value>${xmlEsc(p.cat)}</value></Data><Data name="unidad"><value>${xmlEsc(p.unidad)}</value></Data><Data name="notas"><value>${xmlEsc(p.notas)}</value></Data></ExtendedData>${geom}</Placemark>`;
   }).join('\n');
-  return `<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>${xmlEsc(op.nombre || 'Operación')}</name><description>${xmlEsc(op.notas || '')}</description>${styles}\n${pms}\n</Document></kml>`;
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>${xmlEsc(nombreDoc || op.nombre || 'Operación')}</name><description>${xmlEsc(nombreDoc ? '' : op.notas || '')}</description>${styles}\n${pms}\n</Document></kml>`;
 }
+/* ===================== Exportar un solo elemento (punto, línea o área) ===================== */
+/* Desde la ficha del elemento: KML, KMZ, GPX o GeoJSON, y en los puntos también las coordenadas en texto.
+   En el móvil se abre el menú de compartir (WhatsApp, correo, Drive…) si el móvil deja enviar ese tipo de archivo;
+   si no (Android no deja compartir KML/GPX), se guarda en Descargas para adjuntarlo desde allí. */
+function capaPorId(id, capaId) {
+  if (capaId) { const g = capaLayers[capaId]; return g && g.getLayer(id); }
+  return drawn.getLayer(id) || borrGroup.getLayer(id) || propGroup.getLayer(id) || baseGroup.getLayer(id);
+}
+function nombreArchivo(n) { return (String(n || 'elemento').replace(/[\\/:*?"<>|\n\r]+/g, '_').trim().slice(0, 60)) || 'elemento'; }
+function featureDe(l) {
+  const f = l.toGeoJSON();
+  f.properties = Object.assign({}, (l.feature && l.feature.properties) || {});
+  if (!f.properties.cat) f.properties.cat = l instanceof L.Marker ? 'punto' : l instanceof L.Polygon ? 'area' : 'linea';
+  delete f.properties.fotos;
+  return f;
+}
+function buildGPX(f) {
+  const p = f.properties, g = f.geometry, nombre = xmlEsc(p.nombre || (CATS[p.cat] || {}).n || 'Elemento');
+  const desc = xmlEsc([(CATS[p.cat] || {}).n, p.unidad && p.unidad !== '—' ? 'Unidad: ' + p.unidad : '', p.notas].filter(Boolean).join(' · '));
+  const pt = (c, tag) => `<${tag} lat="${c[1].toFixed(6)}" lon="${c[0].toFixed(6)}"/>`;
+  let cuerpo = '';
+  if (g.type === 'Point') cuerpo = `<wpt lat="${g.coordinates[1].toFixed(6)}" lon="${g.coordinates[0].toFixed(6)}"><name>${nombre}</name><desc>${desc}</desc></wpt>`;
+  else {
+    const anillo = g.type === 'Polygon' ? g.coordinates[0].slice() : g.coordinates.slice();
+    if (g.type === 'Polygon') { const a = anillo[0], b = anillo[anillo.length - 1]; if (a[0] !== b[0] || a[1] !== b[1]) anillo.push(a); }   // GPX no tiene áreas: se exporta el contorno cerrado
+    cuerpo = `<trk><name>${nombre}</name><desc>${desc}</desc><trkseg>${anillo.map(c => pt(c, 'trkpt')).join('')}</trkseg></trk>`;
+  }
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<gpx version="1.1" creator="GIS SIEN 111" xmlns="http://www.topografix.com/GPX/1/1">${cuerpo}</gpx>`;
+}
+function textoCoordenadas(f) {
+  const c = f.geometry.coordinates, ll = L.latLng(c[1], c[0]), r = coordRows(ll), p = f.properties;
+  return `${p.nombre || (CATS[p.cat] || {}).n || 'Punto'}\nMGRS: ${r.mgrs}\nUTM: ${r.utm}\nLat, lon: ${r.gd}\nhttps://www.google.com/maps/search/?api=1&query=${ll.lat.toFixed(6)},${ll.lng.toFixed(6)}`;
+}
+let exportPrep = null;   // archivos ya preparados: así al pulsar se comparte al momento (el móvil lo exige)
+window.exportarElemento = (id, capaId) => {
+  const l = capaPorId(id, capaId); if (!l) return;
+  const f = featureDe(l), nombre = nombreArchivo(f.properties.nombre || (CATS[f.properties.cat] || {}).n);
+  const fc = { type: 'FeatureCollection', features: [f] };
+  const kml = buildKML(fc, f.properties.nombre || nombre);
+  const prep = exportPrep = {
+    nombre, f,
+    kml: new File([kml], nombre + '.kml', { type: 'application/vnd.google-earth.kml+xml' }),
+    gpx: new File([buildGPX(f)], nombre + '.gpx', { type: 'application/gpx+xml' }),
+    geojson: new File([JSON.stringify(fc, null, 1)], nombre + '.geojson', { type: 'application/geo+json' }),
+    kmz: null
+  };
+  cargarJSZip().then(() => {
+    if (!window.JSZip) return;
+    const z = new JSZip(); z.file('doc.kml', kml);
+    return z.generateAsync({ type: 'blob', mimeType: 'application/vnd.google-earth.kmz' }).then(b => {
+      prep.kmz = new File([b], nombre + '.kmz', { type: 'application/vnd.google-earth.kmz' });
+      const bt = $('expKmz'); if (bt && exportPrep === prep) { bt.disabled = false; bt.textContent = 'KMZ'; }
+    });
+  }).catch(() => {});
+  map.closePopup();
+  const punto = f.geometry.type === 'Point';
+  modal(`<h3>📤 Exportar «${esc(f.properties.nombre || nombre)}»</h3>
+    <p class="muted">Elige el formato. Se abre el menú de compartir del móvil (WhatsApp, correo, Drive…) o, si el móvil no lo permite, se guarda en Descargas.</p>
+    ${punto ? `<button class="btn" onclick="enviarExport('texto')">📍 Coordenadas en texto (MGRS, UTM, lat-lon)</button>` : ''}
+    <div class="exp-fmt">
+      <button class="btn" onclick="enviarExport('kml')">KML</button>
+      <button class="btn" id="expKmz" onclick="enviarExport('kmz')" disabled>KMZ…</button>
+      <button class="btn" onclick="enviarExport('gpx')">GPX</button>
+      <button class="btn sec" onclick="enviarExport('geojson')">GeoJSON</button>
+    </div>
+    <p class="muted">KML/KMZ: Google Earth, OruxMaps, Locus, mapas de Google. GPX: Garmin, Wikiloc, OruxMaps${punto ? '' : ' (las áreas van como contorno cerrado)'}. GeoJSON: programas GIS (QGIS).</p>
+    <button class="btn sec" onclick="closeModal()">Cerrar</button>`);
+};
+function descargarArchivo(file) {
+  const url = URL.createObjectURL(file), a = document.createElement('a');
+  a.href = url; a.download = file.name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+  toast(`Guardado «${file.name}» en Descargas. Desde allí puedes adjuntarlo en WhatsApp, correo…`, 6000);
+}
+window.enviarExport = tipo => {
+  const prep = exportPrep; if (!prep) return;
+  if (tipo === 'texto') {
+    const txt = textoCoordenadas(prep.f);
+    if (navigator.share) { navigator.share({ title: prep.nombre, text: txt }).catch(() => {}); return; }
+    (navigator.clipboard ? navigator.clipboard.writeText(txt) : Promise.reject()).then(() => toast('Coordenadas copiadas: pégalas donde quieras'), () => toast(txt, 10000));
+    return;
+  }
+  const file = prep[tipo];
+  if (!file) { toast('Preparando el KMZ, inténtalo en un segundo'); return; }
+  if (navigator.canShare && navigator.share && navigator.canShare({ files: [file] })) {
+    navigator.share({ files: [file], title: file.name }).catch(e => { if (e && e.name !== 'AbortError') descargarArchivo(file); });
+  } else descargarArchivo(file);
+};
+
 function exportar(ext) {
   readForm();
   if (!drawn.getLayers().length) { toast('No hay elementos que exportar'); return; }

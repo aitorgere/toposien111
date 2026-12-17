@@ -322,9 +322,11 @@ function openPopup(l, at) {
     if (esAdmin()) btns = `<button class="btn" onclick="aceptarProp('${l._prop.id}')">Aceptar</button><button class="btn del" onclick="quitarProp('${l._prop.id}', 'Rechazar')">Rechazar</button>`;
     else if (ME && l._prop.autor === ME.usuario) btns = `<button class="btn del" onclick="quitarProp('${l._prop.id}', 'Retirar')">Retirar mi propuesta</button>`;
   }
-  if (k === 'punto') btns = irAHtml(ll) + btns;
+  const exp = `<button class="btn" style="background:#065f46" onclick="exportarElemento(${id})">📤 Exportar</button>`;   // KML, KMZ, GPX…
+  if (k === 'punto') btns = irAHtml(ll) + exp + btns;
+  if (k === 'area') btns = exp + btns;
   if (p.reja && window.gisReja) btns = gisReja.botonesPopup(l) + btns;
-  if (k === 'linea') btns = `<button class="btn" style="background:#7c2d12" onclick="perfilDe(${id})">⛰ Perfil</button>` + btns;
+  if (k === 'linea') btns = `<button class="btn" style="background:#7c2d12" onclick="perfilDe(${id})">⛰ Perfil</button>` + exp + btns;
   const _pop = L.popup({ maxWidth: 320 }).setLatLng(ll).setContent(`<div class="pop"><b>${esc(p.nombre || '(sin nombre)')}</b><table>${rows}</table>${fotosHtml(p.fotos)}${btns}</div>`).openOn(map);
   cargarThumbs(_pop.getElement());
 }

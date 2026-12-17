@@ -154,7 +154,10 @@ let ultSync = 0, ultSyncOk = 0, syncOtraVez = false;   // última sincronizació
 function setOnline(v) { if (online !== v) { online = v; updateStatus(); if (v) setTimeout(doSync, 500); } }
 window.addEventListener('online', () => doSync());
 window.addEventListener('offline', () => setOnline(false));
-async function rpc(fn, args, timeout = 25000) {
+// Las consultas se dan por perdidas antes (12 s) para pasar pronto a lo guardado en el móvil con cobertura débil;
+// los envíos y las descargas pesadas esperan más (25 s) para no repetir algo que el servidor ya ha recibido.
+const LLAMADAS_LARGAS = /^(guardarOperacion|subirCapa|subirFoto|cargarFoto|enviarAportacion|borrarAportacion|eliminarOperacion|activarOperacion|exportarArchivo|login|logout)$/;
+async function rpc(fn, args, timeout = LLAMADAS_LARGAS.test(fn) ? 25000 : 12000) {
   if (!/^https:\/\/script\.google(usercontent)?\.com\//.test(API_URL)) throw new Error('Falta configurar API_URL en config.js');
   const ctrl = new AbortController(), tm = setTimeout(() => ctrl.abort(), timeout);
   let resp;
@@ -165,7 +168,10 @@ async function rpc(fn, args, timeout = 25000) {
     const err = new Error('Sin conexión'); err.offline = true; throw err;
   } finally { clearTimeout(tm); }
   let j;
-  try { j = await resp.json(); } catch (e) { throw new Error('El servidor no responde bien (revisa la implementación de Apps Script)'); }
+  try { j = await resp.json(); } catch (e) {
+    // Respuesta que no es del servidor (wifi con página de acceso, error pasajero de Google…): se trata como temporal
+    const err = new Error('El servidor no responde bien (revisa la cobertura o la implementación de Apps Script)'); err.temporal = true; throw err;
+  }
   setOnline(true);
   if (!j.ok) {
     if (/SESION/.test(j.error)) salirLocal('Tu sesión ha caducado. Vuelve a entrar.');
@@ -186,13 +192,24 @@ function enqueue(item) {
   saveOutbox();
 }
 function guardadoPendiente(opId) { return outbox.find(x => x.tipo === 'guardar' && x.opId === opId); }
+/* Un envío pendiente solo sale de la cola cuando ha llegado al servidor o cuando sus datos están a salvo en el mapa libre.
+   Los fallos temporales (sin red, respuesta rara, servidor ocupado, sesión caducada) se reintentan sin límite;
+   los demás se reintentan MAX_INTENTOS veces y después se copian al mapa libre antes de quitarlos de la cola. */
+const MAX_INTENTOS = 8;
+function esTemporal(e) {
+  return !!(e && (e.offline || e.temporal ||
+    /SESION|too many times|demasiad|lock|bloque|timed? ?out|tiempo de espera|quota|cuota|ocupad|busy|try again|vuelve a intentar|internal error|error interno/i.test(e.message || '')));
+}
 let flushing = false;
 async function flushOutbox() {
   if (flushing || !outbox.length || !ME) return;
   flushing = true;
+  const usuario = ME.usuario;
+  const sigueSesion = () => ME && ME.usuario === usuario;
   try {
-    while (outbox.length) {
+    while (outbox.length && sigueSesion()) {
       const it = outbox[0];
+      let quitar = true;
       try {
         if (it.tipo === 'guardar') await enviarGuardado(it);
         else if (it.tipo === 'aportacion') {
@@ -202,14 +219,38 @@ async function flushOutbox() {
         }
         else if (it.tipo === 'borrarApo') await api('borrarAportacion', it.id);
       } catch (e) {
-        if (e.offline) break;
-        if (it.tipo === 'guardar' && /CONFLICTO/.test(e.message)) { if (!(await yaPublicado(it))) await resolverConflicto(it); }
-        else toast('No se pudo enviar un cambio pendiente: ' + e.message, 6000);
+        if (!sigueSesion()) break;                 // sesión caducada: la cola sigue guardada en el móvil para cuando vuelva a entrar
+        if (it.tipo === 'guardar' && /CONFLICTO/.test(e.message)) { if (!(await yaPublicado(it))) quitar = await resolverConflicto(it); }
+        else if (esTemporal(e)) break;             // se reintenta en el siguiente ciclo
+        else {
+          it.intentos = (it.intentos || 0) + 1; it.ultimoError = e.message;
+          if (it.intentos < MAX_INTENTOS) { saveOutbox(); break; }
+          quitar = await rescatarPendiente(it, e.message);
+        }
       }
+      if (!quitar || !sigueSesion()) break;
       outbox = outbox.filter(x => x.qid !== it.qid);
       saveOutbox();
     }
   } finally { flushing = false; updateStatus(); }
+}
+/* Copia al mapa libre lo que no se ha podido enviar. Devuelve false si no se pudo guardar (entonces sigue en la cola). */
+async function rescatarPendiente(it, motivo) {
+  if (it.tipo === 'borrarApo') { toast('No se pudo borrar una solicitud pendiente: ' + motivo, 8000); return true; }
+  let feats = [], capas = [];
+  try {
+    if (it.tipo === 'guardar') { feats = ((it.data || {}).features || {}).features || []; capas = (it.data || {}).capas || []; }
+    else if (it.tipo === 'aportacion') feats = [JSON.parse(it.feat)];
+  } catch (e) {}
+  if ((feats.length || capas.length) && !(await anexarALibre(feats, capas))) return false;
+  const que = it.tipo === 'guardar' ? `los cambios de «${esc((it.data || {}).nombre || 'la operación')}»` : 'una solicitud';
+  const msg = `No se ha podido publicar ${que}: ${esc(motivo)}.`;
+  if ($('modal').hidden) {
+    modal(`<h3>Cambio pendiente no enviado</h3><p>${msg}</p><p>No se ha perdido: está copiado en tu <b>mapa libre</b>. Revísalo y vuelve a publicarlo.</p>
+      <button class="btn" id="rOk">Entendido</button>`);
+    $('rOk').onclick = closeModal;
+  } else toast(msg.replace(/<[^>]+>/g, '') + ' Está copiado en tu mapa libre.', 10000);
+  return true;
 }
 async function subirCapasDe(capas) {
   const cambios = {};
@@ -254,21 +295,35 @@ async function yaPublicado(it) {
     return true;
   } catch (e) { return false; }
 }
+/* Devuelve true si el envío ya puede salir de la cola y false si debe quedarse para reintentarlo. */
 function resolverConflicto(it) {
+  const copiarALibre = () => anexarALibre((it.data.features || {}).features || [], it.data.capas || []);
+  const sinEspacio = () => { toast('No hay espacio en el móvil para copiar tus cambios al mapa libre: siguen pendientes', 8000); return false; };
   if (!esAdmin()) {
-    return anexarALibre((it.data.features || {}).features || []).then(() => {
-      toast('Tus cambios sin conexión chocaban con otros más recientes. Los tienes copiados en tu mapa libre.', 8000);
+    return copiarALibre().then(ok => {
+      if (!ok) return sinEspacio();
+      toast('Tus cambios chocaban con otros más recientes. Los tienes copiados en tu mapa libre.', 8000);
       if (op.id === it.opId) abrir(op.id, true);
+      return true;
     });
   }
   return new Promise(res => {
-    modal(`<h3>Conflicto al sincronizar</h3><p>Mientras estabas sin conexión, otra persona publicó cambios en «${esc(it.data.nombre)}».</p>
+    modal(`<h3>Conflicto al sincronizar</h3><p>Otra persona publicó cambios en «${esc(it.data.nombre)}» a la vez que tú.</p>
       <button class="btn" id="kMia">Publicar mi versión</button><button class="btn sec" id="kSuya">Quedarme con la otra</button>
       <p class="muted">«Quedarme con la otra» descarta tus cambios en la operación, pero te los copia al mapa libre.</p>`);
-    $('kMia').onclick = () => { closeModal(); it.forzar = true; enviarGuardado(it).catch(e => toast('Error: ' + e.message, 5000)).then(res); };
+    $('kMia').onclick = () => {
+      closeModal(); it.forzar = true; if (ME) saveOutbox();   // si falla por cobertura, se reintenta ya como «publicar mi versión»
+      enviarGuardado(it).then(() => res(true)).catch(async e => {
+        if (!ME || esTemporal(e)) { toast('Tu versión se publicará al recuperar cobertura', 5000); res(false); }
+        else res(await rescatarPendiente(it, e.message));
+      });
+    };
     $('kSuya').onclick = () => {
       closeModal();
-      anexarALibre((it.data.features || {}).features || []).then(() => { if (op.id === it.opId) abrir(op.id, true); toast('Copiados a tu mapa libre'); res(); });
+      copiarALibre().then(ok => {
+        if (!ok) { res(sinEspacio()); return; }
+        if (op.id === it.opId) abrir(op.id, true); toast('Copiados a tu mapa libre'); res(true);
+      });
     };
   });
 }
@@ -320,8 +375,48 @@ let isDirty = false, showLabels = true, pending = null;
 function nuevaOp() { return { id: null, nombre: '', tipo: 'Incendio forestal', fecha: new Date().toISOString().slice(0, 10), notas: '', base: false, permiso: 'solo_admin', capas: [], version: 0 }; }
 function setDirty(v) {
   if (v && !op.id && !op._nueva && ME) { clearTimeout(setDirty._t); setDirty._t = setTimeout(guardarLibre, 400); v = false; }
+  if (v && op.id && ME) { clearTimeout(setDirty._c); setDirty._c = setTimeout(guardarCambiosLocales, 400); programarAutoPub(); }
+  if (v) cambiosN++; else clearTimeout(autoPubT);
   isDirty = v; $('dirty').hidden = !v;
 }
+/* Copia automática en el móvil de los cambios aún sin publicar de una operación.
+   Si la app se cierra (batería, llamada, el sistema la suspende), se recuperan al volver a abrir la operación. */
+function cambiosKey(id) { return 'cambios:' + (ME ? ME.usuario : '') + ':' + (id || op.id || ''); }
+function guardarCambiosLocales() {
+  clearTimeout(setDirty._c);
+  if (!isDirty || !op.id || !ME) return Promise.resolve(false);
+  readForm();
+  return DB.set(cambiosKey(), Object.assign({}, op, { features: toGeoJSON(), capas: (op.capas || []).map(c => Object.assign({}, c)), copiaHora: Date.now() }));
+}
+function borrarCambiosLocales(id) {
+  clearTimeout(setDirty._c);
+  return ME && (id || op.id) ? DB.del(cambiosKey(id)) : Promise.resolve();
+}
+function descartarCambios() { const p = borrarCambiosLocales(); setDirty(false); return p; }   // el usuario ha elegido descartarlos
+/* Publicación automática: quien puede publicar en la operación no necesita pulsar «Guardar y publicar»;
+   se publica sola cuando lleva 1 minuto sin cambios, o al pasar la app a segundo plano. */
+const AUTO_PUB_MS = 60000;
+let autoPubT = null, cambiosN = 0;
+function programarAutoPub(ms = AUTO_PUB_MS) {
+  clearTimeout(autoPubT);
+  if (op.id && ME && puedeEditar()) autoPubT = setTimeout(autoPublicar, ms);
+}
+function ocupadoEditando() {   // no se publica a mitad de un dibujo, con un formulario abierto o con una herramienta activa
+  if (pending || !$('modal').hidden || guardandoP || modoOcupado()) return true;
+  let editando = false;
+  drawn.eachLayer(l => { if (l.pm && typeof l.pm.enabled === 'function' && l.pm.enabled()) editando = true; });
+  return editando;
+}
+function autoPublicar() {
+  clearTimeout(autoPubT);
+  if (!isDirty || !op.id || !ME || !puedeEditar()) return;
+  if (ocupadoEditando()) { programarAutoPub(15000); return; }
+  guardar(true).catch(() => programarAutoPub(120000));
+}
+function estadoPub(txt) { const el = $('pub'); if (el) { el.textContent = txt || ''; el.hidden = !txt; } }
+function horaTxt(d) { d = d || new Date(); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); }
+document.addEventListener('visibilitychange', () => { if (document.hidden) { guardarCambiosLocales(); autoPublicar(); } });
+window.addEventListener('pagehide', () => guardarCambiosLocales());
 function esAdmin() { return ME && ME.rol === 'admin'; }
 function esMando() { return ME && (ME.rol === 'admin' || ME.rol === 'mando'); }
 function puedeEditar() { return !!ME && (!op.id || esAdmin() || op.permiso === 'libre'); }
@@ -359,6 +454,7 @@ function applyPermissions() {
   $('btnGuardar').textContent = op.id ? 'Guardar y publicar' : 'Guardar como operación';
   $('btnNueva').hidden = !op.id && !op._nueva;
   $('btnRecargar').hidden = !op.id;
+  $('autoInfo').hidden = !(op.id && puedeEditar());
   $('btnPreparar').hidden = !op.id;
   $('btnZonaSugerida').hidden = !(op.id && esAdmin());
   $('btnSugerida').hidden = !(op.id && op.descargaSugerida);
@@ -1079,13 +1175,26 @@ $('opActiva').onchange = e => {
     .catch(err => { e.target.checked = !e.target.checked; toast('Error: ' + err.message, 5000); });
 };
 
-async function guardar() {
+let guardandoP = null;
+// auto = true cuando lo lanza la publicación automática: sin avisos emergentes, el estado se ve en la barra superior
+async function guardar(auto) {
+  if (guardandoP) {
+    if (auto) return;
+    await guardandoP.catch(() => {});   // si ya se está publicando, se espera y se vuelve a publicar con lo último
+  }
+  const p = guardarYa(auto);
+  guardandoP = p;
+  try { return await p; } finally { if (guardandoP === p) guardandoP = null; }
+}
+async function guardarYa(auto) {
   readForm();
-  if (!op.nombre) { toast('Ponle un nombre a la operación'); openPanel('tOp'); $('opNombre').focus(); throw new Error('sin nombre'); }
+  if (!op.nombre) { toast('Ponle un nombre a la operación'); if (!auto) { openPanel('tOp'); $('opNombre').focus(); } throw new Error('sin nombre'); }
   const nueva = !op.id;
   const eraNuevaDraft = !!op._nueva;
-  const snapshot = () => { const d = Object.assign({}, op, { features: toGeoJSON(), capas: (op.capas || []).map(c => Object.assign({}, c)), vista: { c: map.getCenter(), z: map.getZoom() } }); delete d._nueva; return d; };
-  toast('Guardando…', 15000);
+  let n = cambiosN;   // si se sigue editando mientras se publica, esos cambios quedan pendientes para la siguiente vez
+  const snapshot = () => { n = cambiosN; const d = Object.assign({}, op, { features: toGeoJSON(), capas: (op.capas || []).map(c => Object.assign({}, c)), vista: { c: map.getCenter(), z: map.getZoom() } }); delete d._nueva; return d; };
+  const quedaPendiente = () => cambiosN !== n;
+  if (auto) estadoPub('Publicando…'); else toast('Guardando…', 15000);
   try {
     if (!nueva && guardadoPendiente(op.id)) { const e = new Error('cola'); e.offline = true; throw e; }   // respeta el orden de la cola
     for (const l of drawn.getLayers()) if (l.feature && l.feature.properties && l.feature.properties.fotos) await subirFotosDe(l.feature.properties);
@@ -1096,19 +1205,33 @@ async function guardar() {
     data.id = r.id; data.version = r.version; data.modificadoPor = ME.nombre;
     DB.set('op:' + r.id, data);
     if (nueva) { if (!eraNuevaDraft) DB.del(libreKey()); lsSet('gis_ultima', op.id); writeForm(); }
-    setDirty(false); applyPermissions(); renderCapList(); toast('Guardado y publicado ✓'); cargarBase();
+    if (quedaPendiente()) { setDirty(true); guardarCambiosLocales(); }
+    else { if (!nueva) borrarCambiosLocales(op.id); setDirty(false); }
+    applyPermissions(); renderCapList(); cargarBase();
+    estadoPub('Publicado ' + horaTxt());
+    if (!auto) toast('Guardado y publicado ✓');
   } catch (err) {
-    if (err.offline && !nueva) {
+    const conflicto = /CONFLICTO/.test(err.message || '');
+    if ((err.offline || conflicto) && !nueva) {
+      // Sin cobertura: a la cola. Conflicto (otro publicó antes): también a la cola, que comprueba si ya estaba publicado,
+      // pregunta qué hacer o lo copia al mapa libre
       const data = snapshot();
       await DB.set('op:' + op.id, data);
       enqueue({ tipo: 'guardar', opId: op.id, data });
-      setDirty(false); applyPermissions();
-      toast('Sin conexión: guardado en el móvil. Se publicará solo al recuperar cobertura.', 5000);
-      if (online) setTimeout(doSync, 300);
+      if (quedaPendiente()) { setDirty(true); guardarCambiosLocales(); }
+      else { borrarCambiosLocales(op.id); setDirty(false); }
+      applyPermissions(); estadoPub('');
+      if (conflicto) { toast('Otra persona ha publicado cambios en esta operación a la vez que tú', 5000); flushOutbox(); }
+      else {
+        if (!auto) toast('Sin conexión: guardado en el móvil. Se publicará solo al recuperar cobertura.', 5000);
+        if (online) setTimeout(doSync, 300);
+      }
       return;
     }
-    if (err.offline) toast('Para crear una operación nueva hace falta conexión. Tu trabajo sigue guardado en el mapa libre.', 6000);
-    else toast(/CONFLICTO/.test(err.message) ? err.message.replace('CONFLICTO: ', '') : 'Error al guardar: ' + err.message, 7000);
+    estadoPub('');
+    if (err.offline) toast(eraNuevaDraft ? 'Para crear una operación nueva hace falta conexión. No cierres la app y vuelve a guardar con cobertura.'
+      : 'Para crear una operación nueva hace falta conexión. Tu trabajo sigue guardado en el mapa libre.', 6000);
+    else toast((auto ? 'No se pudo publicar automáticamente: ' : 'Error al guardar: ') + err.message, 7000);
     throw err;
   }
 }
@@ -1128,27 +1251,45 @@ async function cargarOpDatos(id) {
   }
 }
 function abrir(id, silent) {
-  const go = () => cargarOpDatos(id).then(({ d, local }) => {
-    const feats = (d.features && d.features.features) || [];
+  const go = () => cargarOpDatos(id).then(async ({ d, local }) => {
+    const opId = d.id || id;
+    // ¿Quedaron cambios sin publicar de esta operación (la app se cerró antes de publicarlos)?
+    let copia = ME ? await DB.get(cambiosKey(opId)) : null, aviso = '';
+    if (copia && (copia.version || 0) !== (d.version || 0)) {
+      // Mientras tanto se publicó otra versión: no se mezclan; se copian al mapa libre
+      if (await anexarALibre((copia.features || {}).features || [], copia.capas || [])) {
+        await DB.del(cambiosKey(opId));
+        aviso = 'Tenías cambios sin publicar, pero se ha publicado una versión más nueva. Tus cambios están copiados en tu mapa libre.';
+      }
+      copia = null;
+    }
+    const feats = copia ? ((copia.features || {}).features || []) : ((d.features && d.features.features) || []);
     delete d.features; delete d.vista_;
     const vista = d.vista; delete d.vista;
     if (pending) pending = null;
     drawn.clearLayers(); propGroup.clearLayers(); borrGroup.clearLayers(); propSig = ''; propIdsVistos = null;
-    if (d.id !== op.id && (d.id || id) !== op.id) renderPosiciones([]);
+    if (d.id !== op.id && opId !== op.id) { renderPosiciones([]); estadoPub(''); }
     if (!silent) map.closePopup();
-    op = Object.assign(nuevaOp(), d, { id: d.id || id });
+    op = Object.assign(nuevaOp(), d, { id: opId });
+    if (copia) {
+      ['nombre', 'tipo', 'fecha', 'notas', 'base', 'permiso'].forEach(k => { if (copia[k] !== undefined) op[k] = copia[k]; });
+      op.capas = (copia.capas || []).map(c => Object.assign({}, c));
+      aviso = `Recuperados tus cambios sin publicar (de las ${horaTxt(new Date(copia.copiaHora || Date.now()))}).` +
+        (puedeEditar() ? ' Se publicarán solos en un minuto.' : '');
+    }
     writeForm();
     addFeatures(feats, drawn, 'main');
-    setDirty(false); applyPermissions(); renderList(); loadCapas(); cargarBase(); cargarBorrador();
+    setDirty(!!copia); applyPermissions(); renderList(); loadCapas(); cargarBase(); cargarBorrador();
     lsSet('gis_ultima', op.id);
     if (!silent) {
       if (drawn.getLayers().length) map.fitBounds(drawn.getBounds(), { padding: [40, 40], maxZoom: 16 });
       else if (vista) map.setView(vista.c, vista.z);
-      toast(local && !guardadoPendiente(op.id) ? `Sin conexión: versión guardada en el móvil (v${op.version})` : 'Operación abierta: ' + (op.nombre || ''), local ? 4000 : 2500);
     }
+    if (aviso) toast(aviso, 8000);
+    else if (!silent) toast(local && !guardadoPendiente(op.id) ? `Sin conexión: versión guardada en el móvil (v${op.version})` : 'Operación abierta: ' + (op.nombre || ''), local ? 4000 : 2500);
     if (!latido()) doSync();   // al entrar en una operación tu posición se envía ya, en la misma sincronización
   }).catch(err => toast('No se pudo abrir: ' + err.message, 5000));
-  if (isDirty && !silent) { confirmBox('Hay cambios sin guardar. ¿Abrir igualmente?', 'Abrir', go); return Promise.resolve(); }
+  if (isDirty && !silent) { confirmBox('Hay cambios sin guardar. ¿Abrir igualmente?', 'Abrir', () => descartarCambios().then(go)); return Promise.resolve(); }
   return go();
 }
 window.abrirOp = id => { abrir(id); if (window.innerWidth < 700) $('panel').hidden = true; };
@@ -1158,13 +1299,18 @@ function guardarLibre() {
   DB.set(libreKey(), { nombre: op.nombre, tipo: op.tipo, fecha: op.fecha, notas: op.notas, permiso: op.permiso, base: op.base,
     features: toGeoJSON(), capas: (op.capas || []).map(c => Object.assign({}, c)) });
 }
-async function anexarALibre(features) {
-  const d = (await DB.get(libreKey())) || { features: { type: 'FeatureCollection', features: [] }, capas: [] };
-  d.features.features = d.features.features.concat(features);
-  await DB.set(libreKey(), d);
-  if (!op.id) irALibre();
+async function anexarALibre(features, capas) {
+  const d = (await DB.get(libreKey())) || {};
+  d.features = d.features || { type: 'FeatureCollection', features: [] };
+  d.features.features = (d.features.features || []).concat(features || []);
+  d.capas = d.capas || [];
+  for (const c of capas || []) if (!d.capas.some(x => x.id === c.id)) d.capas.push(Object.assign({}, c));
+  const ok = await DB.set(libreKey(), d);
+  if (ok && !op.id && !op._nueva) irALibre();
+  return ok;
 }
 async function irALibre() {
+  clearTimeout(autoPubT); estadoPub('');
   drawn.clearLayers(); propGroup.clearLayers(); borrGroup.clearLayers(); baseGroup.clearLayers(); map.closePopup(); propSig = ''; propIdsVistos = null; pending = null;
   Object.values(capaLayers).forEach(g => map.removeLayer(g));
   op = nuevaOp();
@@ -1190,7 +1336,7 @@ async function irALibre() {
 }
 function nueva() {
   const go = () => { irALibre(); toast('Mapa libre'); };
-  isDirty ? confirmBox('Hay cambios sin guardar en la operación. ¿Ir al mapa libre igualmente?', 'Descartar cambios', go) : go();
+  isDirty ? confirmBox('Hay cambios sin guardar en la operación. ¿Ir al mapa libre igualmente?', 'Descartar cambios', () => descartarCambios().then(go)) : go();
 }
 window.irLibre = () => { nueva(); if (window.innerWidth < 700) $('panel').hidden = true; };
 function crearNuevaOperacion() {
@@ -1205,7 +1351,7 @@ function crearNuevaOperacion() {
     openPanel('tOp'); setTimeout(() => $('opNombre').focus(), 60);
     toast('Operación nueva: ponle nombre, dibuja o importa, y pulsa «Guardar como operación»', 6000);
   };
-  isDirty ? confirmBox('Hay cambios sin guardar. ¿Crear una operación nueva igualmente?', 'Crear nueva', go) : go();
+  isDirty ? confirmBox('Hay cambios sin guardar. ¿Crear una operación nueva igualmente?', 'Crear nueva', () => descartarCambios().then(go)) : go();
 }
 window.nuevaOperacion = () => { crearNuevaOperacion(); if (window.innerWidth < 700) $('panel').hidden = false; };
 function vaciarLibre() {
@@ -1241,8 +1387,10 @@ function cargarBase() {
   // En modo libre (sin operación) no se muestran los dibujos de ninguna operación: el mapa queda limpio.
   if (!op.id) { baseGroup.clearLayers(); return; }
   const pintar = feats => { baseGroup.clearLayers(); addFeatures((feats || []).filter(f => (f.properties || {}).origen !== op.nombre), baseGroup, 'base'); };
-  api('cargarCapaBase', op.id).then(txt => { const f = JSON.parse(txt); pintar(f); DB.set('base', f); })
-    .catch(async err => { if (err.offline) pintar(await DB.get('base')); });
+  // Copia por operación para verla sin conexión (la del servidor depende de la operación abierta)
+  const clave = 'base:' + op.id;
+  api('cargarCapaBase', op.id).then(txt => { const f = JSON.parse(txt); pintar(f); DB.set(clave, f); DB.set('base', f); })
+    .catch(async err => { if (err.offline) pintar((await DB.get(clave)) || (await DB.get('base'))); });
 }
 
 /* ===================== Exportar ===================== */
@@ -1617,19 +1765,29 @@ async function entrar(r) {
   if (LIBRO_URL) $('lnkUsuarios').href = LIBRO_URL;
   layersCtl.addOverlay(posGroup, 'Personal (ubicación)'); posGroup.addTo(map);
   startWatch(); iniciarBrujula(false); pedirPantalla();   // tu posición en el mapa para todos (compartirla depende de tu usuario y de estar en una operación)
-  try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) {}   // que el móvil no borre los datos sin conexión
   actualizarShareBar();
   const inicial = ACTIVA || lsGet('gis_ultima');
   applyPermissions(); renderList(); writeForm();
   if (inicial) abrir(inicial).then(() => { if (!op.id) irALibre(); });
   else irALibre();
-  infoAlmacen();
+  pedirAlmacenPersistente().then(infoAlmacen);   // que el móvil no borre los datos sin conexión
+  comprobarSinConexion();
   setTimeout(() => { if (window.gisHerr && gisHerr.revisarTrack) gisHerr.revisarTrack(); }, 2500);   // ¿track a medias?
   clearInterval(syncTimer);
   syncTimer = setInterval(() => { if (!document.hidden && Date.now() - ultSync >= (op.id ? 15000 : 40000)) doSync(); }, 5000);   // cada 15 s en operación, 40 s fuera
   doSync();
 }
+// Respuesta del servidor que llega cuando ya se trabajaba con lo guardado (arranque con cobertura lenta)
+function actualizarYo(r) {
+  if (!ME || !r || !r.usuario || r.usuario.usuario !== ME.usuario) return;
+  ME = r.usuario; LIBRO_URL = r.libroUrl || LIBRO_URL;
+  lsSet('gis_me', JSON.stringify({ usuario: r.usuario, activa: r.activa, libroUrl: r.libroUrl }));
+  $('meTxt').textContent = `${ME.nombre} (${ME.rol})`;
+  if (LIBRO_URL) $('lnkUsuarios').href = LIBRO_URL;
+  actualizarShareBar(); applyPermissions(); refreshTitle();
+}
 function salirLocal(msg) {
+  guardarCambiosLocales();   // si la sesión caduca con cambios sin publicar, se recuperan al volver a entrar
   TOKEN = null; ME = null; lsDel('gis_token');
   clearInterval(syncTimer); stopWatch();
   $('shareBar').hidden = true; posGroup.clearLayers(); layersCtl.removeLayer(posGroup); map.removeLayer(posGroup);
@@ -1640,7 +1798,7 @@ function salirLocal(msg) {
 }
 $('btnSalir').onclick = e => {
   e.preventDefault();
-  const go = () => { rpc('logout', []).catch(() => {}); setTimeout(() => salirLocal('Has salido.'), 50); };
+  const go = () => { descartarCambios(); rpc('logout', []).catch(() => {}); setTimeout(() => salirLocal('Has salido.'), 50); };
   isDirty ? confirmBox('Hay cambios sin guardar. ¿Salir igualmente?', 'Salir', go) : go();
 };
 $('lOk').onclick = () => {
@@ -1728,12 +1886,42 @@ function* urlsTeselas(nombreCapa, b, zmin, zmax) {
       for (let y = lat2y(b.getNorth(), z); y <= lat2y(b.getSouth(), z); y++)
         yield L.Util.template(tpl, L.extend({}, opc, { x, y, z, s: 'a', r: '' }));
 }
+/* El móvil puede borrar los datos de una web si se queda sin espacio; se le pide que no lo haga
+   (cola de envíos, copias de operaciones, capas y mapas). */
+let almacenProtegido = null, libsFaltan = null;
+async function pedirAlmacenPersistente() {
+  try {
+    if (!navigator.storage || !navigator.storage.persist) return;
+    almacenProtegido = (await navigator.storage.persisted()) || (await navigator.storage.persist());
+  } catch (e) {}
+}
 async function infoAlmacen() {
+  let txt = '';
   try {
     const e = await navigator.storage.estimate();
-    $('almacenInfo').textContent = `Datos guardados en el móvil: ${Math.round(e.usage / 1048576)} MB`;
-  } catch (err) { $('almacenInfo').textContent = ''; }
+    txt = `Datos guardados en el móvil: ${Math.round(e.usage / 1048576)} MB`;
+  } catch (err) {}
+  if (almacenProtegido === true) txt += ' · protegidos ✓';
+  else if (almacenProtegido === false) txt += ' · ⚠ el móvil podría borrarlos si se queda sin espacio (instala la app en la pantalla de inicio y ábrela desde ahí)';
+  if (libsFaltan === 0) txt += (txt ? ' · ' : '') + 'App lista para usar sin conexión ✓';
+  else if (libsFaltan > 0) txt += (txt ? ' · ' : '') + '⚠ Falta guardar parte de la app: ábrela con buena cobertura antes de salir';
+  $('almacenInfo').textContent = txt;
 }
+/* Comprueba con el service worker que las librerías del mapa están guardadas (y reintenta descargar las que falten) */
+function comprobarSinConexion() {
+  const sw = navigator.serviceWorker;
+  if (sw && sw.controller) sw.controller.postMessage('comprobarLibs');
+}
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.addEventListener('message', e => {
+    if (!e.data || e.data.tipo !== 'libs') return;
+    const antes = libsFaltan; libsFaltan = e.data.faltan;
+    if (libsFaltan > 0 && antes !== libsFaltan) toast('⚠ La app aún no está lista para usarse sin conexión. Ábrela con buena cobertura antes de salir.', 7000);
+    infoAlmacen();
+  });
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (ME) comprobarSinConexion(); });
+}
+window.addEventListener('online', () => { if (ME && libsFaltan) comprobarSinConexion(); });
 let descargaCancelada = false, descargando = false;
 function dialogoDescarga() {
   const hayDibujos = drawn.getLayers().length > 0;
@@ -1895,7 +2083,8 @@ async function prepararOp() {
       if (await DB.get('capa:' + c.id)) continue;
       try { await DB.set('capa:' + c.id, JSON.parse(await api('cargarCapa', c.id))); } catch (e) { faltan++; }
     }
-    try { await DB.set('base', JSON.parse(await api('cargarCapaBase', ''))); } catch (e) {}
+    try { await DB.set('base:' + op.id, JSON.parse(await api('cargarCapaBase', op.id))); } catch (e) {}
+    await pedirAlmacenPersistente(); comprobarSinConexion(); infoAlmacen();
     const ids = new Set();
     ((d.features && d.features.features) || []).forEach(f => (f.properties && f.properties.fotos || []).forEach(x => ids.add(x)));
     for (const fid of ids) { if (await DB.get('foto:' + fid)) continue; try { await DB.set('foto:' + fid, await api('cargarFoto', fid)); } catch (e) {} }
@@ -1919,7 +2108,12 @@ if (TOKEN) {
   let meCache = null;
   try { meCache = JSON.parse(lsGet('gis_me') || 'null'); } catch (e) {}
   $('lMsg').textContent = 'Conectando…';
-  rpc('yo', []).then(entrar).catch(e => {
+  // Con cobertura débil no se espera al servidor: a los 4 s se entra con lo guardado y la respuesta se aplica al llegar
+  let dentro = false;
+  const rapido = meCache ? setTimeout(() => { dentro = true; entrar(meCache); toast('Cobertura lenta: trabajando con lo guardado en el móvil', 4000); }, 4000) : null;
+  rpc('yo', []).then(r => { clearTimeout(rapido); if (dentro) actualizarYo(r); else entrar(r); }).catch(e => {
+    clearTimeout(rapido);
+    if (dentro) return;   // ya se trabaja con lo guardado; si la sesión ha caducado, rpc ya ha pedido volver a entrar
     if (e.offline && meCache) { entrar(meCache); toast('Sin conexión: trabajando con lo guardado en el móvil', 4000); }
     else if (e.offline) mostrarLogin('Sin conexión. Vuelve a intentarlo con cobertura.');
     else if (!/SESION/.test(e.message)) mostrarLogin(e.message);

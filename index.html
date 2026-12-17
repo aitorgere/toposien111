@@ -32,6 +32,7 @@
   #opMode { font-size: 11px; opacity: .8; }
   #dirty { color: #fbbf24; margin-left: 4px; }
   #net { font-size: 11px; color: #fbbf24; margin-left: 6px; font-weight: 600; }
+  #pub { font-size: 11px; color: #a7f3d0; margin-left: 6px; }
   #topbar { padding-top: env(safe-area-inset-top); height: calc(48px + env(safe-area-inset-top)); }
   #map, #panel, #shareBar { top: calc(48px + env(safe-area-inset-top)); }
   #cross { top: calc(50% + 24px + env(safe-area-inset-top) / 2); }
@@ -127,7 +128,7 @@
 <body>
 <div id="topbar">
   <button id="btnMenu" title="Menú">☰</button>
-  <div id="opTitle"><span id="opName">GIS SIEN 111<span id="dirty" hidden> ●</span></span><span id="opMode"></span><span id="net" hidden></span></div>
+  <div id="opTitle"><span id="opName">GIS SIEN 111<span id="dirty" hidden> ●</span></span><span id="opMode"></span><span id="net" hidden></span><span id="pub" hidden></span></div>
   <button id="btnGoto" title="Ir a coordenada">⌖</button>
   <button id="btnLocate" title="Mi posición">◎</button>
 </div>
@@ -177,6 +178,7 @@
       <button class="btn sec" id="btnNueva">Ir al mapa libre</button>
       <button class="btn sec" id="btnRecargar">Recargar</button>
     </div>
+    <p class="muted" id="autoInfo" hidden>Los cambios se publican solos 1 minuto después de dejar de editar (y al salir de la app). Pulsa «Guardar y publicar» si quieres publicarlos ya.</p>
     <div>
       <h4>Exportar</h4>
       <button class="btn sec" id="btnKML">KML (Google Earth)</button>

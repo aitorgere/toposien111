@@ -1,6 +1,6 @@
 /* GIS SIEN 111 — service worker: app y mapas disponibles sin conexión.
    Al cambiar cualquier archivo de la app, sube VERSION para que los móviles se actualicen. */
-const VERSION = 'gis-app-v3.8.1';
+const VERSION = 'gis-app-v3.8.2';
 const TILE_CACHE = 'gis-tiles';       // mapas descargados a propósito: no se borran nunca solos
 const NAV_CACHE = 'gis-tiles-nav';    // mapas vistos al navegar: se guardan para sin conexión, con un tope
 const NAV_MAX = 3500;                 // ~70-120 MB como mucho; al pasarlo se borran los más antiguos
@@ -23,15 +23,30 @@ const ESPERA_APP = 3500, ESPERA_TESELA = 9000;
 const VACIA = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII='), c => c.charCodeAt(0));
 const vacia = () => new Response(VACIA, { headers: { 'Content-Type': 'image/png', 'X-Gis-Vacia': '1' } });
 
+// Guarda las librerías externas que falten. Devuelve las que no se han podido descargar.
+async function cachearLibs() {
+  const c = await caches.open(VERSION), faltan = [];
+  await Promise.all(CDN.map(async u => {
+    if (await c.match(u)) return;
+    try { const r = await fetch(u, { mode: 'cors' }); if (r.ok) { await c.put(u, r); return; } } catch (err) {}
+    faltan.push(u);
+  }));
+  return faltan;
+}
+
 self.addEventListener('install', e => {
   e.waitUntil((async () => {
     const c = await caches.open(VERSION);
     await c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' })));
-    await Promise.all(CDN.map(async u => {
-      try { const r = await fetch(u, { mode: 'cors' }); if (r.ok) await c.put(u, r); } catch (err) {}
-    }));
+    await cachearLibs();
     await self.skipWaiting();
   })());
+});
+
+// La app pregunta si está lista para usarse sin conexión; se reintenta lo que falte y se le responde
+self.addEventListener('message', e => {
+  if (e.data !== 'comprobarLibs') return;
+  e.waitUntil(cachearLibs().then(faltan => { if (e.source) e.source.postMessage({ tipo: 'libs', faltan: faltan.length }); }));
 });
 
 self.addEventListener('activate', e => {

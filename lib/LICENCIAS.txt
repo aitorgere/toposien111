@@ -1,0 +1,5 @@
+Librerías de terceros incluidas en la app (copias sin modificar):
+- Leaflet 1.9.4 — https://leafletjs.com — licencia BSD-2-Clause
+- Leaflet-Geoman Free 2.20.9 — https://geoman.io — licencia MIT
+- JSZip 3.10.1 — https://stuk.github.io/jszip — licencia MIT (o GPLv3, a elegir)
+Si alguna vez se actualizan, ponerlas en una carpeta nueva o subir VERSION en sw.js.

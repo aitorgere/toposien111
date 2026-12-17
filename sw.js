@@ -1,16 +1,17 @@
 /* GIS SIEN 111 — service worker: app y mapas disponibles sin conexión.
    Al cambiar cualquier archivo de la app, sube VERSION para que los móviles se actualicen. */
-const VERSION = 'gis-app-v3.9.2';
+const VERSION = 'gis-app-v3.9.3';
 const TILE_CACHE = 'gis-tiles';       // mapas descargados a propósito: no se borran nunca solos
 const NAV_CACHE = 'gis-tiles-nav';    // mapas vistos al navegar: se guardan para sin conexión, con un tope
 const NAV_MAX = 3500;                 // ~70-120 MB como mucho; al pasarlo se borran los más antiguos
 const SHELL = ['./', './index.html', './nucleo.js', './mapa.js', './capas.js', './operaciones.js', './posicion.js', './app.js', './herramientas.js', './relieve.js', './reja.js', './config.js', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
-// Librerías del mapa (Leaflet 1.9.4, Geoman 2.20.9, JSZip 3.10.1): van dentro de la app, ya no dependen de unpkg.com
+// Librerías del mapa (Leaflet 1.9.4, Geoman 2.20.9, JSZip 3.10.1): van dentro de la app, ya no dependen de unpkg.com.
+// JSZip no se carga al abrir: solo al leer un KMZ (pero se guarda igual, para poder hacerlo sin conexión).
 const LIBS = [
   './lib/leaflet/leaflet.css', './lib/leaflet/leaflet.js',
   './lib/leaflet/images/layers.png', './lib/leaflet/images/layers-2x.png', './lib/leaflet/images/marker-icon.png',
   './lib/leaflet/images/marker-icon-2x.png', './lib/leaflet/images/marker-shadow.png',
-  './lib/geoman/leaflet-geoman.css', './lib/geoman/leaflet-geoman.js', './lib/jszip/jszip.min.js'
+  './lib/geoman/leaflet-geoman.css', './lib/geoman/leaflet-geoman.min.js', './lib/jszip/jszip.min.js'
 ];
 // Tiempo máximo de espera a la red para los mapas. Con cobertura mala es mejor tirar de lo guardado que dejar la app colgada.
 const ESPERA_TESELA = 9000;

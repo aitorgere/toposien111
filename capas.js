@@ -191,6 +191,7 @@ async function leerArchivo(file) {
   const name = file.name.toLowerCase();
   let feats;
   if (name.endsWith('.kmz')) {
+    await cargarJSZip();
     if (!window.JSZip) throw new Error('no se pudo cargar el lector de KMZ');
     const zip = await JSZip.loadAsync(await file.arrayBuffer());
     const k = Object.keys(zip.files).find(n => n.toLowerCase().endsWith('.kml'));

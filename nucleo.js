@@ -125,6 +125,19 @@ function confirmBox(msg, okTxt, onOk) {
   $('mNo').onclick = closeModal;
 }
 
+/* JSZip (leer KMZ) no se carga al abrir la app, para que abra antes: se pide la primera vez que hace falta */
+let _jszip = null;
+function cargarJSZip() {
+  if (window.JSZip) return Promise.resolve();
+  if (!_jszip) _jszip = new Promise(res => {
+    const s = document.createElement('script');
+    s.src = 'lib/jszip/jszip.min.js';
+    s.onload = res; s.onerror = () => { _jszip = null; res(); };
+    document.head.appendChild(s);
+  });
+  return _jszip;
+}
+
 /* ===================== Almacenamiento en el móvil (IndexedDB) ===================== */
 const DB = (() => {
   let dbp = null;

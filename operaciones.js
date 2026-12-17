@@ -81,9 +81,18 @@ async function guardarYa(auto) {
     throw err;
   }
 }
+/* Al abrir la app, la última operación se enseña al momento con la copia del móvil; la sincronización que se lanza
+   a la vez la recarga si en el servidor hay una versión más nueva. (Si hay cambios sin publicar se espera al servidor,
+   para comparar con la versión buena.) */
+let arranqueRapido = false;
 async function cargarOpDatos(id) {
   const pend = guardadoPendiente(id);
   if (pend) return { d: JSON.parse(JSON.stringify(pend.data)), local: true };
+  if (arranqueRapido) {
+    arranqueRapido = false;
+    const d = ME && !(await DB.get(cambiosKey(id))) ? await DB.get('op:' + id) : null;
+    if (d) return { d: JSON.parse(JSON.stringify(d)), local: true, rapido: true };
+  }
   try {
     const d = JSON.parse(await api('cargarOperacion', id));
     d.id = d.id || id;
@@ -97,7 +106,7 @@ async function cargarOpDatos(id) {
   }
 }
 function abrir(id, silent) {
-  const go = () => cargarOpDatos(id).then(async ({ d, local }) => {
+  const go = () => cargarOpDatos(id).then(async ({ d, local, rapido }) => {
     const opId = d.id || id;
     // ¿Quedaron cambios sin publicar de esta operación (la app se cerró antes de publicarlos)?
     let copia = ME ? await DB.get(cambiosKey(opId)) : null, aviso = '';
@@ -133,8 +142,9 @@ function abrir(id, silent) {
       else if (vista) map.setView(vista.c, vista.z);
     }
     if (aviso) toast(aviso, 8000);
+    else if (rapido) toast('Operación abierta: ' + (op.nombre || ''), 2000);
     else if (!silent) toast(local && !guardadoPendiente(op.id) ? `Sin conexión: versión guardada en el móvil (v${op.version})` : 'Operación abierta: ' + (op.nombre || ''), local ? 4000 : 2500);
-    if (!latido()) doSync();   // al entrar en una operación tu posición se envía ya, en la misma sincronización
+    if (!latido() || rapido) doSync();   // con la copia del móvil se comprueba ya si hay versión nueva; además, al entrar en una operación tu posición se envía ya, en la misma sincronización
   }).catch(err => toast('No se pudo abrir: ' + err.message, 5000));
   if (isDirty && !silent) { confirmBox('Hay cambios sin guardar. ¿Abrir igualmente?', 'Abrir', () => descartarCambios().then(go)); return Promise.resolve(); }
   return go();

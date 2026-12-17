@@ -387,20 +387,30 @@ $('btnSugerida').onclick = descargarSugerida;
 $('btnZonaSugerida').onclick = definirZonaSugerida;
 
 /* ===================== Arranque ===================== */
+const abiertaEn = Date.now();
 if ('serviceWorker' in navigator) {
+  // La app abre siempre con la versión guardada; si al abrirla había una nueva, se instala en segundo plano.
+  // Si acaba de abrirse y no hay nada a medias, se recarga sola con la nueva; si no, se avisa.
+  const habiaVersion = !!navigator.serviceWorker.controller;
   let avisado = false;
-  navigator.serviceWorker.addEventListener('controllerchange', () => { if (!avisado && ME) toast('App actualizada. Ciérrala y ábrela para usar la versión nueva.', 6000); avisado = true; });
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (avisado || !habiaVersion) return;
+    avisado = true;
+    const libre = !isDirty && !pending && $('modal').hidden && !guardandoP && !(typeof modoOcupado === 'function' && modoOcupado());
+    if (libre && Date.now() - abiertaEn < 30000) { guardarCambiosLocales(); location.reload(); return; }
+    toast('Hay una versión nueva de la app. Ciérrala y ábrela para usarla.', 6000);
+  });
 }
 updateStatus();
 if (TOKEN) {
   let meCache = null;
   try { meCache = JSON.parse(lsGet('gis_me') || 'null'); } catch (e) {}
   $('lMsg').textContent = 'Conectando…';
-  // Con cobertura débil no se espera al servidor: a los 4 s se entra con lo guardado y la respuesta se aplica al llegar
+  // Si ya habías entrado antes en este móvil se entra al momento con lo guardado, sin esperar al servidor;
+  // su respuesta (rol, operación activa…) se aplica cuando llega. Si la sesión ha caducado, rpc pide volver a entrar.
   let dentro = false;
-  const rapido = meCache ? setTimeout(() => { dentro = true; entrar(meCache); toast('Cobertura lenta: trabajando con lo guardado en el móvil', 4000); }, 4000) : null;
-  rpc('yo', []).then(r => { clearTimeout(rapido); if (dentro) actualizarYo(r); else entrar(r); }).catch(e => {
-    clearTimeout(rapido);
+  if (meCache && meCache.usuario) { dentro = true; arranqueRapido = true; entrar(meCache); }
+  rpc('yo', []).then(r => { if (dentro) actualizarYo(r); else entrar(r); }).catch(e => {
     if (dentro) return;   // ya se trabaja con lo guardado; si la sesión ha caducado, rpc ya ha pedido volver a entrar
     if (e.offline && meCache) { entrar(meCache); toast('Sin conexión: trabajando con lo guardado en el móvil', 4000); }
     else if (e.offline) mostrarLogin('Sin conexión. Vuelve a intentarlo con cobertura.');

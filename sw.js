@@ -1,6 +1,6 @@
 /* GIS SIEN 111 — service worker: app y mapas disponibles sin conexión.
    Al cambiar cualquier archivo de la app, sube VERSION para que los móviles se actualicen. */
-const VERSION = 'gis-app-v3.9.0';
+const VERSION = 'gis-app-v3.9.1';
 const TILE_CACHE = 'gis-tiles';       // mapas descargados a propósito: no se borran nunca solos
 const NAV_CACHE = 'gis-tiles-nav';    // mapas vistos al navegar: se guardan para sin conexión, con un tope
 const NAV_MAX = 3500;                 // ~70-120 MB como mucho; al pasarlo se borran los más antiguos
@@ -12,8 +12,8 @@ const LIBS = [
   './lib/leaflet/images/marker-icon-2x.png', './lib/leaflet/images/marker-shadow.png',
   './lib/geoman/leaflet-geoman.css', './lib/geoman/leaflet-geoman.js', './lib/jszip/jszip.min.js'
 ];
-// Tiempos máximos de espera a la red. Con cobertura mala es mejor tirar de lo guardado que dejar la app colgada.
-const ESPERA_APP = 3500, ESPERA_TESELA = 9000;
+// Tiempo máximo de espera a la red para los mapas. Con cobertura mala es mejor tirar de lo guardado que dejar la app colgada.
+const ESPERA_TESELA = 9000;
 // PNG transparente de 1x1 para teselas que no están descargadas (marcado para no guardarlo nunca como bueno)
 const VACIA = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII='), c => c.charCodeAt(0));
 const vacia = () => new Response(VACIA, { headers: { 'Content-Type': 'image/png', 'X-Gis-Vacia': '1' } });
@@ -130,7 +130,6 @@ async function guardarVista(u, r) {
 }
 
 // Si al abrir la app no hay red, durante un rato se sirve todo lo guardado (así nunca se mezclan versiones)
-let soloCacheHasta = 0;
 
 self.addEventListener('fetch', e => {
   const req = e.request;
@@ -160,43 +159,33 @@ self.addEventListener('fetch', e => {
     return;
   }
 
-  if (req.mode === 'navigate') { // abrir la app: red si responde pronto; si no, la copia guardada
+  // Abrir la app y sus archivos: SIEMPRE primero la copia guardada en el móvil (abre al instante, con o sin cobertura).
+  // Las versiones nuevas no llegan archivo a archivo: el navegador comprueba sw.js en cada apertura y, si ha cambiado
+  // VERSION, instala la versión nueva entera en segundo plano; la app se recarga sola si acaba de abrirse.
+  if (req.mode === 'navigate') {
     e.respondWith((async () => {
+      const c = await caches.open(VERSION);
+      const hit = (await c.match('./index.html', { ignoreSearch: true })) || (await c.match('./', { ignoreSearch: true }));
+      if (hit) return hit;
       try {
-        const r = await conEspera(req, ESPERA_APP, { cache: 'no-cache' });
-        if (r && r.ok) { const c = await caches.open(VERSION); c.put('./index.html', r.clone()).catch(() => {}); soloCacheHasta = 0; return r; }
-      } catch (err) {}
-      soloCacheHasta = Date.now() + 60000;
-      return (await caches.match('./index.html', { ignoreSearch: true })) || (await caches.match('./', { ignoreSearch: true })) || fetch(req);
+        const r = await conEspera(req, 15000, { cache: 'no-cache' });
+        if (r && r.ok) c.put('./index.html', r.clone()).catch(() => {});
+        return r;
+      } catch (err) { return (await caches.match('./index.html', { ignoreSearch: true })) || Response.error(); }
     })());
     return;
   }
 
-  // Librerías (no cambian nunca: si cambian, cambia la carpeta): primero lo guardado, así abre igual de rápido sin cobertura
-  if (url.origin === self.location.origin && url.pathname.includes('/lib/')) {
+  if (url.origin === self.location.origin) {
     e.respondWith((async () => {
       const c = await caches.open(VERSION);
       const hit = await c.match(req, { ignoreSearch: true });
       if (hit) return hit;
-      const r = await fetch(req);
-      if (r.ok) c.put(req, r.clone()).catch(() => {});
-      return r;
-    })());
-    return;
-  }
-
-  // Archivos propios de la app: primero la red (así nunca se mezclan versiones); sin red o muy lenta, la copia guardada
-  if (url.origin === self.location.origin) {
-    e.respondWith((async () => {
-      const c = await caches.open(VERSION);
-      if (Date.now() < soloCacheHasta) { const hit = await c.match(req, { ignoreSearch: true }); if (hit) return hit; }
       try {
-        const r = await conEspera(req, ESPERA_APP, { cache: 'no-cache' });
+        const r = await conEspera(req, 15000, { cache: 'no-cache' });
         if (r.ok) c.put(req, r.clone()).catch(() => {});
         return r;
-      } catch (err) {
-        return (await c.match(req, { ignoreSearch: true })) || new Response('', { status: 504 });
-      }
+      } catch (err) { return new Response('', { status: 504 }); }
     })());
     return;
   }

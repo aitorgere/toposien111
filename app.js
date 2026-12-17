@@ -1661,7 +1661,28 @@ map.on('dragstart', () => { if (seguir) { seguir = false; marcarSeguir(); } });
 
 /* ===================== Personal clave en el mapa ===================== */
 let posData = [], posAhora = Date.now(), posSkew = 0;   // posSkew: hora servidor − hora móvil
-function iniciales(n) { return n.replace(/^(tte|tcol|cap|sgto|sgt|cbo|cabo|sdo|cb1|cbo1|brig|alf)\.?\s+/i, '').split(/\s+/).map(w => w[0] || '').join('').slice(0, 2).toUpperCase(); }
+/* Empleo a partir del nombre («Tte. Guereñu», «Sgto. 1º Pérez», «Cb1 López»…): color del icono en el mapa.
+   Rojo: oficiales y suboficiales (teniente, brigada, sargento primero…). Gris: tropa (cabo primero, cabo, soldado). */
+const COLOR_EMPLEO = { mando: '#dc2626', tropa: '#6b7280', otro: '#2563eb' };
+const EMPLEOS = [   // el orden importa: «cabo primero» antes que «cabo», «sargento primero» antes que «sargento»
+  [/^(teniente coronel|tte coronel|tcol|coronel|col|comandante|cte|capitan|cap|teniente|tte|alferez|alf)\b/, 'mando'],
+  [/^(brigada|brig|bg)\b/, 'mando'],
+  [/^(sargento primero|sargento 1|sgto ?1|sgt ?1|sg ?1)\b/, 'mando'],
+  [/^(sargento|sgto|sgt)\b/, 'mando'],
+  [/^(cabo primero|cabo ?1|cbo ?1|cb ?1)\b/, 'tropa'],
+  [/^(cabo|cbo|cb)\b/, 'tropa'],
+  [/^(soldado|sdo|sold)\b/, 'tropa']
+];
+function empleoDe(nombre) {
+  const tokens = String(nombre || '').split(/[\s.]+/).filter(Boolean);
+  const norm = tokens.map(t => t.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[ºª°]/g, '')).join(' ');
+  for (const [re, grupo] of EMPLEOS) {
+    const m = norm.match(re);
+    if (m) return { grupo, resto: tokens.slice(m[0].trim().split(' ').length).join(' ') };
+  }
+  return { grupo: 'otro', resto: tokens.join(' ') };
+}
+function iniciales(n) { return empleoDe(n).resto.split(/\s+/).map(w => w[0] || '').join('').slice(0, 2).toUpperCase(); }
 let posFiltro = (() => { try { return JSON.parse(lsGet('gis_posfiltro')) || { modo: 'todos', sel: {} }; } catch (e) { return { modo: 'todos', sel: {} }; } })();
 function posVisible(p) {
   if (posFiltro.modo === 'mandos') return p.rol === 'mando' || p.rol === 'admin';
@@ -1684,9 +1705,10 @@ function renderPosiciones(list, ahora) {
   posGroup.clearLayers();
   list.filter(p => p.lat != null && posVisible(p)).forEach(p => {
     const viejo = posAhora - p.t > 10 * 60000;
-    const col = viejo ? '#9ca3af' : COLOR_UNIDAD(p.unidad);
-    const m = L.marker([p.lat, p.lon], { pmIgnore: true, icon: L.divIcon({ className: '', html: `<div class="per" style="background:${col}"><span>${esc(iniciales(p.nombre))}</span></div>`, iconSize: [30, 30], iconAnchor: [15, 30] }) });
-    if (showLabels) m.bindTooltip(`${esc(p.nombre)} · ${hace(p.t, posAhora)}`, { permanent: true, direction: 'right', className: 'lbl', offset: [12, -16] });
+    // Color por empleo; sin nombre al lado para no llenar la pantalla (tocando el icono se ve todo).
+    // Más de 10 min sin actualizar: el icono se ve apagado y con borde discontinuo.
+    const col = COLOR_EMPLEO[empleoDe(p.nombre).grupo];
+    const m = L.marker([p.lat, p.lon], { pmIgnore: true, icon: L.divIcon({ className: '', html: `<div class="per${viejo ? ' viejo' : ''}" style="background:${col}"><span>${esc(iniciales(p.nombre))}</span></div>`, iconSize: [30, 30], iconAnchor: [15, 30] }) });
     m.on('click', () => L.popup().setLatLng(m.getLatLng()).setContent(`<div class="pop"><b>${esc(p.nombre)}</b><table><tr><td>Unidad</td><td>${esc(p.unidad)}</td></tr>
       <tr><td>Actualizado</td><td>${hace(p.t, posAhora)}</td></tr><tr><td>Precisión</td><td>±${p.acc} m</td></tr>${coordTable(m.getLatLng())}</table>${irAHtml(m.getLatLng())}</div>`).openOn(map));
     posGroup.addLayer(m);
@@ -1700,7 +1722,7 @@ function renderPersonal() {
   const n = posData.filter(p => posVisible(p)).length;
   $('perList').innerHTML = `<p class="muted">En el mapa: ${n} de ${posData.length}${pers ? ' · activa o desactiva a cada persona' : ''}</p>` + posData.map((p, i) => {
     const viejo = !p.t || posAhora - p.t > 10 * 60000, vis = posVisible(p);
-    return `<div class="row"><span class="sw" style="background:${viejo ? '#9ca3af' : COLOR_UNIDAD(p.unidad)};border-radius:50%"></span>
+    return `<div class="row"><span class="sw" style="background:${COLOR_EMPLEO[empleoDe(p.nombre).grupo]};border-radius:50%;${viejo ? 'opacity:.4' : ''}"></span>
       <div class="t" onclick="verPersona(${i})"><div>${esc(p.nombre)}${p.rol === 'mando' || p.rol === 'admin' ? ' <span class="tag">mando</span>' : ''}</div><small>${esc(p.unidad)} · ${hace(p.t, posAhora)}${p.acc ? ' · ±' + p.acc + ' m' : ''}</small></div>
       <label class="sw-on" title="Ver en el mapa"><input type="checkbox" ${vis ? 'checked' : ''} ${pers ? '' : 'disabled'} onchange="togglePersona('${esc(p.usuario)}', this.checked)"><span></span></label></div>`;
   }).join('');

@@ -15,9 +15,6 @@
 <script>if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(function (e) { console.warn('SW', e); });</script>
 <link rel="stylesheet" href="lib/leaflet/leaflet.css">
 <link rel="stylesheet" href="lib/geoman/leaflet-geoman.css">
-<script src="lib/leaflet/leaflet.js"></script>
-<script src="lib/geoman/leaflet-geoman.js"></script>
-<script src="lib/jszip/jszip.min.js"></script>
 <style>
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; font-family: -apple-system, system-ui, Segoe UI, Roboto, sans-serif; font-size: 15px; }
@@ -87,6 +84,8 @@
   .muted { color: #666; font-size: 13px; }
   #modal, #login { position: fixed; inset: 0; z-index: 2000; background: rgba(0,0,0,.45); display: flex; align-items: center; justify-content: center; }
   #login { background: #1f2d1f; z-index: 2500; }
+  #arranque { position: fixed; inset: 0; z-index: 4000; background: #1f2d1f; color: #fff; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; font-size: 22px; }
+  #arranque span { font-size: 14px; color: #a7f3d0; }
   .box { background: #fff; border-radius: 10px; padding: 16px; width: min(420px, 94vw); max-height: 88vh; overflow-y: auto; }
   .box h2, .box h3 { margin: 0 0 6px; }
   #toast { position: fixed; left: 50%; bottom: 70px; transform: translateX(-50%); background: #111; color: #fff; padding: 9px 14px; border-radius: 8px;
@@ -129,6 +128,9 @@
 </style>
 </head>
 <body>
+<!-- Pantalla de carga: se ve nada más tocar el icono, mientras se cargan el mapa y la app -->
+<div id="arranque"><b>GIS SIEN 111</b><span id="arranqueTxt">Abriendo…</span></div>
+<script>setTimeout(function () { var t = document.getElementById('arranqueTxt'); if (t) t.textContent = 'Abriendo… (tarda más de lo normal)'; }, 8000);</script>
 <div id="topbar">
   <button id="btnMenu" title="Menú">☰</button>
   <div id="opTitle"><span id="opName">GIS SIEN 111<span id="dirty" hidden> ●</span></span><span id="opMode"></span><span id="net" hidden></span><span id="pub" hidden></span></div>
@@ -201,6 +203,7 @@
     <button class="btn sec" id="btnDescargar">Descargar mapas de una zona</button>
     <button class="btn sec" id="btnBorrarMapas">Borrar mapas descargados</button>
     <p class="muted" id="almacenInfo"></p>
+    <p class="muted" id="arranqueInfo"></p>
     <h4>Mapa</h4>
     <div class="chk"><input type="checkbox" id="chkLabels" checked><label for="chkLabels">Mostrar nombres en el mapa</label></div>
     <div class="chk" id="pantallaWrap"><input type="checkbox" id="chkPantalla"><label for="chkPantalla">Mantener la pantalla encendida mientras la app está abierta (con la pantalla apagada el móvil deja de enviar tu ubicación; gasta más batería)</label></div>
@@ -240,6 +243,9 @@
 <div id="toast"></div>
 <input type="file" id="fileIn" accept=".kml,.kmz,.gpx,.geojson,.json" hidden>
 
+<script src="lib/leaflet/leaflet.js"></script>
+<script src="lib/geoman/leaflet-geoman.js"></script>
+<script src="lib/jszip/jszip.min.js"></script>
 <script src="config.js"></script>
 <script src="nucleo.js"></script>
 <script src="mapa.js"></script>

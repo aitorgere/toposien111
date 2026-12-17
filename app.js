@@ -419,3 +419,22 @@ if (TOKEN) {
 } else {
   mostrarLogin(/script\.google/.test(API_URL) ? '' : 'Falta configurar API_URL en config.js');
 }
+
+/* ===================== Cuánto ha tardado en abrirse (se ve en el menú, sección «Sin conexión») ===================== */
+(function medirArranque() {
+  const el = $('arranque'); if (el) el.remove();
+  const total = performance.now() / 1000;
+  const nav = (performance.getEntriesByType && performance.getEntriesByType('navigation')[0]) || {};
+  const pagina = (nav.responseEnd || 0) / 1000;
+  const sw = navigator.serviceWorker && navigator.serviceWorker.controller;
+  const s = n => n.toFixed(1).replace('.', ',') + ' s';
+  const pinta = v => {
+    $('arranqueInfo').textContent = `Último arranque: ${s(total)} (página ${s(pagina)}) · ` +
+      (sw ? 'cargada desde el móvil' : 'cargada desde internet (la app aún no estaba instalada en el móvil)') + (v ? ' · ' + v.replace('gis-app-', '') : '');
+  };
+  pinta('');
+  if (sw) {
+    navigator.serviceWorker.addEventListener('message', e => { if (e.data && e.data.tipo === 'version') pinta(e.data.v); });
+    sw.postMessage('version');
+  }
+})();

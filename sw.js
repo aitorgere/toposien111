@@ -1,6 +1,6 @@
 /* GIS SIEN 111 — service worker: app y mapas disponibles sin conexión.
    Al cambiar cualquier archivo de la app, sube VERSION para que los móviles se actualicen. */
-const VERSION = 'gis-app-v3.9.1';
+const VERSION = 'gis-app-v3.9.2';
 const TILE_CACHE = 'gis-tiles';       // mapas descargados a propósito: no se borran nunca solos
 const NAV_CACHE = 'gis-tiles-nav';    // mapas vistos al navegar: se guardan para sin conexión, con un tope
 const NAV_MAX = 3500;                 // ~70-120 MB como mucho; al pasarlo se borran los más antiguos
@@ -39,6 +39,7 @@ self.addEventListener('install', e => {
 
 // La app pregunta si está lista para usarse sin conexión; se reintenta lo que falte y se le responde
 self.addEventListener('message', e => {
+  if (e.data === 'version') { if (e.source) e.source.postMessage({ tipo: 'version', v: VERSION }); return; }
   if (e.data !== 'comprobarLibs') return;
   e.waitUntil(cachearLibs().then(faltan => { if (e.source) e.source.postMessage({ tipo: 'libs', faltan: faltan.length }); }));
 });

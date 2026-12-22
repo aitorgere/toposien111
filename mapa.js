@@ -34,6 +34,52 @@ const layersCtl = L.control.layers(bases, {
 L.control.scale({ imperial: false }).addTo(map);
 map.pm.setLang('es');
 
+/* Con cobertura floja el service worker enseña primero un mapa menos detallado; cuando llega el bueno, avisa y se cambia aquí */
+function teselasEnPantalla(fn) {
+  map.eachLayer(l => {
+    if (l instanceof L.TileLayer && l._tiles) Object.values(l._tiles).forEach(t => { if (t.el && t.el.src) fn(t, t.el._url || t.el.src); });
+  });
+}
+async function cambiarTesela(u, intento = 0) {
+  const ts = []; teselasEnPantalla((t, url) => { if (url === u) ts.push(t); });
+  if (!ts.length) return;   // ya no está a la vista: queda guardada para la próxima vez
+  if (ts.some(t => !t.loaded)) { if (intento < 10) setTimeout(() => cambiarTesela(u, intento + 1), 300); return; }
+  try {
+    const r = await fetch(u, { mode: 'cors' });
+    if (!r.ok || r.headers.get('X-Gis-Vacia') || r.headers.get('X-Gis-Ampliada')) return;
+    const b = await r.blob();
+    ts.forEach(({ el }) => {
+      const o = URL.createObjectURL(b);
+      L.DomEvent.off(el, 'load'); L.DomEvent.off(el, 'error');   // sin el parpadeo de Leaflet: la tesela ya estaba a la vista
+      el._url = u; el.onload = el.onerror = () => URL.revokeObjectURL(o);
+      el.src = o;
+    });
+  } catch (e) {}
+}
+let ultRepaso = 0;
+function repasarTeselas() {   // al volver la cobertura: lo que se veía borroso o en blanco se vuelve a pedir
+  const sw = navigator.serviceWorker && navigator.serviceWorker.controller;
+  if (!sw || Date.now() - ultRepaso < 10000) return;
+  ultRepaso = Date.now();
+  const urls = new Set(); teselasEnPantalla((t, url) => { if (/^https:/.test(url)) urls.add(url); });
+  if (urls.size) sw.postMessage({ tipo: 'repasar', urls: [...urls] });
+}
+if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', e => { if (e.data && e.data.tipo === 'tesela') cambiarTesela(e.data.u); });
+
+/* Nombres de los elementos: Leaflet mide y recoloca cada uno por separado, y con cientos de nombres cada zoom se paraba.
+   Aquí se centran con CSS (.lbl, «translate» en %), sin medir nada. Los navegadores antiguos siguen como antes. */
+if (window.CSS && CSS.supports && CSS.supports('translate', '0 -50%')) {
+  const colocar = L.Tooltip.prototype._setPosition;
+  L.Tooltip.include({
+    _setPosition: function (pos) {
+      if (this.options.className !== 'lbl') return colocar.call(this, pos);
+      const c = this._container, lado = 'leaflet-tooltip-' + this.options.direction;
+      if (!c.classList.contains(lado)) c.classList.add(lado);
+      L.DomUtil.setPosition(c, pos.add(L.point(this.options.offset)).add(this._getAnchor()));
+    }
+  });
+}
+
 /* ===================== Estado de la operación ===================== */
 let op = nuevaOp();
 let isDirty = false, showLabels = true, pending = null, edicionesN = 0;

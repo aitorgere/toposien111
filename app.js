@@ -74,7 +74,7 @@ async function entrar(r) {
   if (ultima === 'nueva' && esAdmin()) abrirNueva(12).then(ok => { if (ok === false) abrirInicial(); });
   else abrirInicial();
   pedirAlmacenPersistente().then(infoAlmacen);   // que el móvil no borre los datos sin conexión
-  comprobarSinConexion();
+  comprobarSinConexion(); vigilarInstalacion(); soltarHueco();   // (el hueco, por si una descarga se quedó a medias)
   setTimeout(() => { if (window.gisHerr && gisHerr.revisarTrack) gisHerr.revisarTrack(); }, 2500);   // ¿track a medias?
   clearInterval(syncTimer);
   syncTimer = setInterval(() => { if (!document.hidden && Date.now() - ultSync >= (op.id ? 15000 : 40000)) doSync(); }, 5000);   // cada 15 s en operación, 40 s fuera
@@ -214,7 +214,7 @@ function* urlsTeselas(nombreCapa, b, zmin, zmax) {
 }
 /* El móvil puede borrar los datos de una web si se queda sin espacio; se le pide que no lo haga
    (cola de envíos, copias de operaciones, capas y mapas). */
-let almacenProtegido = null, libsFaltan = null;
+let almacenProtegido = null, libsFaltan = null, instalada = null;   // instalada: ¿está la app entera guardada en el móvil?
 async function pedirAlmacenPersistente() {
   try {
     if (!navigator.storage || !navigator.storage.persist) return;
@@ -229,7 +229,9 @@ async function infoAlmacen() {
   } catch (err) {}
   if (almacenProtegido === true) txt += ' · protegidos ✓';
   else if (almacenProtegido === false) txt += ' · ⚠ el móvil podría borrarlos si se queda sin espacio (instala la app en la pantalla de inicio y ábrela desde ahí)';
-  if (libsFaltan === 0) txt += (txt ? ' · ' : '') + 'App lista para usar sin conexión ✓';
+  if (instalada === false) txt += (txt ? ' · ' : '') + '⚠ La app aún no está guardada en el móvil: déjala abierta con buena cobertura hasta que aquí ponga «lista para usar sin conexión»';
+  else if (instalada === null && !('serviceWorker' in navigator)) txt += (txt ? ' · ' : '') + '⚠ Este navegador no permite usar la app sin conexión (¿modo privado?)';
+  else if (libsFaltan === 0) txt += (txt ? ' · ' : '') + 'App lista para usar sin conexión ✓';
   else if (libsFaltan > 0) txt += (txt ? ' · ' : '') + '⚠ Falta guardar parte de la app: ábrela con buena cobertura antes de salir';
   $('almacenInfo').textContent = txt;
 }
@@ -248,6 +250,26 @@ if ('serviceWorker' in navigator) {
   navigator.serviceWorker.addEventListener('controllerchange', () => { if (ME) comprobarSinConexion(); });
 }
 window.addEventListener('online', () => { if (ME && libsFaltan) comprobarSinConexion(); });
+/* Primera vez: comprueba que la app acaba de guardarse en el móvil; si falla por la cobertura, se reintenta mientras esté abierta */
+async function vigilarInstalacion(n = 0) {
+  const sw = navigator.serviceWorker;
+  if (!sw) { infoAlmacen(); return; }
+  const lista = () => { const primera = instalada === false; instalada = true; infoAlmacen(); if (primera) toast('La app ya está guardada en el móvil: funciona sin conexión ✓', 5000); };
+  let reg = null;
+  try { reg = await sw.getRegistration(); if (!reg) reg = await sw.register('sw.js'); } catch (e) {}
+  if (reg && reg.active) { lista(); return; }
+  instalada = false; infoAlmacen();
+  const w = reg && (reg.installing || reg.waiting);
+  let hecho = false;
+  const otra = () => {
+    if (hecho) return; hecho = true;
+    if (n === 0) toast('⚠ La app aún no se ha podido guardar en el móvil. Déjala abierta con buena cobertura: se reintenta sola.', 7000);
+    setTimeout(() => vigilarInstalacion(n + 1), Math.min(10000 * (n + 1), 60000));
+  };
+  if (!w) { otra(); return; }
+  const mirar = () => { if (w.state === 'activated' && !hecho) { hecho = true; lista(); } else if (w.state === 'redundant') otra(); };
+  w.addEventListener('statechange', mirar); mirar();
+}
 let descargaCancelada = false, descargando = false;
 function dialogoDescarga() {
   const hayDibujos = drawn.getLayers().length > 0;
@@ -267,19 +289,58 @@ function dialogoDescarga() {
     }
     return map.getBounds();
   };
+  let libre = Infinity;
   const calc = () => {
     const b = zona(), zmax = +$('dZoom').value, sel = [...document.querySelectorAll('.dCapa:checked')].map(x => x.value);
     const { tot, mb } = estimar(b, zmax, sel);
-    $('dEst').textContent = `${tot.toLocaleString('es')} teselas · unos ${Math.round(mb)} MB` + (tot > 40000 ? ' · Demasiado: reduce la zona o el detalle' : '');
+    $('dEst').textContent = `${tot.toLocaleString('es')} teselas · unos ${Math.round(mb)} MB` + (tot > 40000 ? ' · Demasiado: reduce la zona o el detalle' : mb > libre ? ` · ⚠ Puede que no quepa: a la app le quedan unos ${Math.round(libre)} MB` : '');
     $('dOk').disabled = !sel.length || tot > 40000;
     return { b, zmax, sel };
   };
   document.querySelectorAll('#modalBox select, .dCapa').forEach(el => el.onchange = calc);
-  calc();
+  calc(); espacioLibre().then(x => { libre = x; if ($('dEst')) calc(); });
   $('dOk').onclick = () => { const { b, zmax, sel } = calc(); descargar(b, zmax, sel); };
 }
-async function descargar(b, zmax, sel) {
+async function espacioLibre() {   // MB que el navegador deja usar todavía a la app (Infinity si no lo dice)
+  try { const e = await navigator.storage.estimate(); return e.quota ? Math.max(0, e.quota - e.usage) / 1048576 : Infinity; } catch (e) { return Infinity; }
+}
+async function porBajar(b, zmax, sel) {   // MB que faltan de verdad (sin contar lo ya descargado)
+  const ya = new Set((await (await caches.open(TILE_CACHE)).keys()).map(r => r.url));
+  let kb = 0;
+  for (const k of sel) for (const u of urlsTeselas(k, b, 6, zmax)) if (!ya.has(u)) kb += DESCARGABLES[k];
+  return kb / 1024;
+}
+/* Mientras se descargan mapas se aparta un hueco en el móvil; al acabar se suelta. Así, aunque los mapas llenen el espacio,
+   queda sitio para guardar dibujos, fotos y envíos pendientes. (El móvil no dice cuánto espacio libre tiene de verdad.) */
+const RESERVA_CACHE = 'gis-reserva', RESERVA_MB = 15;
+async function apartarHueco() {
+  try { await (await caches.open(RESERVA_CACHE)).put('./hueco', new Response(new Blob([new Uint8Array(RESERVA_MB * 1048576)]))); return true; }
+  catch (e) { await soltarHueco(); return !(e && e.name === 'QuotaExceededError'); }
+}
+function soltarHueco() { return caches.delete(RESERVA_CACHE).catch(() => {}); }
+async function descargar(b, zmax, sel, aunqueNoQuepa) {
+  if (descargando) { toast('Ya hay una descarga en marcha'); return; }
   try { if (navigator.storage && navigator.storage.persist) await navigator.storage.persist(); } catch (e) {}
+  if (!aunqueNoQuepa) {
+    const libre = await espacioLibre();
+    if (estimar(b, zmax, sel).mb + RESERVA_MB > libre) {
+      const mb = await porBajar(b, zmax, sel);
+      if (mb + RESERVA_MB > libre) {
+        modal(`<h3>⚠ No hay espacio para todo el mapa</h3><p>Faltan por bajar unos <b>${Math.round(mb)} MB</b> y a la app le quedan unos <b>${Math.round(libre)} MB</b> en este móvil.</p>
+          <p class="muted">Reduce la zona o el detalle, o borra mapas que ya no necesites. Si bajas lo que quepa, primero va lo menos detallado de cada mapa.</p>
+          <button class="btn" id="dOtra">Cambiar zona o detalle</button><button class="btn sec" id="dParte">Bajar lo que quepa</button><button class="btn sec" onclick="closeModal()">Cancelar</button>`);
+        $('dOtra').onclick = dialogoDescarga;
+        $('dParte').onclick = () => { closeModal(); descargar(b, zmax, sel, true); };
+        return;
+      }
+    }
+  }
+  descargando = true;
+  if (!(await apartarHueco())) {
+    descargando = false; closeModal(); infoAlmacen();
+    toast('No queda espacio en el móvil para descargar mapas. Borra algo del móvil o los mapas descargados y vuelve a intentarlo.', 7000);
+    return;
+  }
   let pantalla = null;   // mantiene la pantalla encendida: si se apaga, el móvil corta la descarga
   try { if (navigator.wakeLock) pantalla = await navigator.wakeLock.request('screen'); } catch (e) {}
   const total = estimar(b, zmax, sel).tot;
@@ -287,7 +348,6 @@ async function descargar(b, zmax, sel) {
   modal(`<h3>Descargando mapas…</h3><progress id="pBar" max="${total}" value="0" style="width:100%"></progress><p class="muted" id="pTxt">0 / ${total}</p>
     <p class="muted">Deja la app abierta hasta que termine (la pantalla se mantiene encendida). Si se corta, repítela: solo baja lo que falte.</p><button class="btn sec" id="pCancel">Cancelar</button>`);
   $('pCancel').onclick = () => { descargaCancelada = true; };
-  descargando = true;
   const cache = await caches.open(TILE_CACHE), vistas = await caches.open(NAV_CACHE);
   const cola = (function* () { for (const k of sel) yield* urlsTeselas(k, b, 6, zmax); })();
   let hechas = 0, fallos = 0, sinEspacio = false;
@@ -315,7 +375,7 @@ async function descargar(b, zmax, sel) {
       try {
         if (!(await valida(await cache.match(url)))) {
           const vista = await vistas.match(url);   // ya vista al navegar: se pasa a «descargadas» (así no se borra sola)
-          if (await valida(vista)) await cache.put(url, vista);
+          if (await valida(vista)) { await cache.put(url, vista); await vistas.delete(url); }
           else if (!(await bajar(url))) fallos++;
         }
       } catch (e) {
@@ -329,11 +389,12 @@ async function descargar(b, zmax, sel) {
     }
   };
   await Promise.all(Array.from({ length: 6 }, worker));
+  await soltarHueco();
   descargando = false;
   try { if (pantalla) await pantalla.release(); } catch (e) {}
   if ($('pBar')) closeModal();   // solo cierra su propio diálogo
   infoAlmacen();
-  if (sinEspacio) toast('El móvil se ha quedado sin espacio: descarga parcial', 6000);
+  if (sinEspacio) toast('No ha cabido todo el mapa: el móvil se ha quedado sin espacio. He dejado hueco para tus dibujos y fotos.', 7000);
   else if (descargaCancelada) toast(`Descarga cancelada (${hechas} teselas revisadas)`, 4000);
   else toast(fallos ? `Descarga terminada con ${fallos} teselas fallidas: repítela con buena cobertura (solo bajará las que falten)` : 'Mapas descargados ✓ Ya puedes usarlos sin conexión', 6000);
 }
@@ -425,7 +486,7 @@ async function prepararOp() {
     if (capas) falta.push(capas > 1 ? capas + ' capas' : '1 capa');
     if (fotos) falta.push(fotos > 1 ? fotos + ' fotos' : '1 foto');
     if (!base) falta.push('la capa permanente (puntos de agua, helisuperficies…)');
-    if (libsFaltan > 0) falta.push('parte de la propia app');
+    if (libsFaltan > 0 || instalada === false) falta.push('parte de la propia app');
     if (falta.length || sinRed) {
       $('toast').classList.remove('show');
       modal(`<h3>⚠ La operación no está lista del todo</h3>
@@ -461,7 +522,8 @@ if ('serviceWorker' in navigator) {
   });
 }
 updateStatus();
-if (TOKEN) {
+if (window.gisFalta) console.warn('Falta algún archivo de la app: no se arranca (ver index.html)');
+else if (TOKEN) {
   let meCache = null;
   try { meCache = JSON.parse(lsGet('gis_me') || 'null'); } catch (e) {}
   $('lMsg').textContent = 'Conectando…';
@@ -481,7 +543,7 @@ if (TOKEN) {
 
 /* ===================== Cuánto ha tardado en abrirse (se ve en el menú, sección «Sin conexión») ===================== */
 (function medirArranque() {
-  const el = $('arranque'); if (el) el.remove();
+  const el = $('arranque'); if (el && !window.gisFalta) el.remove();
   const total = performance.now() / 1000;
   const nav = (performance.getEntriesByType && performance.getEntriesByType('navigation')[0]) || {};
   const pagina = (nav.responseEnd || 0) / 1000;

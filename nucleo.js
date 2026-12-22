@@ -151,12 +151,23 @@ const DB = (() => {
     t.oncomplete = () => res(req && req.result);
     t.onerror = () => rej(t.error); t.onabort = () => rej(t.error);
   }));
+  const poner = (k, v) => tx('readwrite', st => st.put(v, k)).then(() => true);
   return {
     get: k => tx('readonly', st => st.get(k)).catch(() => undefined),
-    set: (k, v) => tx('readwrite', st => st.put(v, k)).then(() => true).catch(e => { console.warn('DB', e); toastAlmacen(); return false; }),
+    // Sin espacio, tus cambios van antes que los mapas: se borran los que solo se han visto al navegar y se vuelve a intentar
+    set: (k, v) => poner(k, v).catch(async e => { if (await hacerSitio(e)) return poner(k, v); throw e; })
+      .catch(e => { console.warn('DB', e); toastAlmacen(); return false; }),
     del: k => tx('readwrite', st => st.delete(k)).catch(() => {})
   };
 })();
+async function hacerSitio(e) {
+  if (!e || e.name !== 'QuotaExceededError' || !window.caches) return false;
+  try {
+    const reserva = await caches.delete('gis-reserva'), vistos = await caches.delete('gis-tiles-nav');
+    if (vistos) toast('Faltaba espacio: he borrado los mapas vistos al navegar para poder guardar tus cambios. Los descargados siguen.', 7000);
+    return reserva || vistos;
+  } catch (err) { return false; }
+}
 let avisoAlmacen = false;
 function toastAlmacen() { if (!avisoAlmacen) { avisoAlmacen = true; toast('El móvil no tiene espacio para guardar más datos sin conexión', 6000); } }
 
@@ -166,7 +177,7 @@ let TOKEN = lsGet('gis_token');
 let ME = null, ACTIVA = '', LIBRO_URL = '';
 let online = navigator.onLine !== false;
 let ultSync = 0, ultSyncOk = 0, syncOtraVez = false;   // última sincronización intentada / correcta
-function setOnline(v) { if (online !== v) { online = v; updateStatus(); if (v) setTimeout(doSync, 500); } }
+function setOnline(v) { if (online !== v) { online = v; updateStatus(); if (v) { setTimeout(doSync, 500); setTimeout(repasarTeselas, 1500); } } }
 window.addEventListener('online', () => doSync());
 window.addEventListener('offline', () => setOnline(false));
 // Las consultas se dan por perdidas antes (12 s) para pasar pronto a lo guardado en el móvil con cobertura débil;

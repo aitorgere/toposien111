@@ -12,7 +12,32 @@
 <meta name="apple-mobile-web-app-title" content="GIS SIEN">
 <link rel="apple-touch-icon" href="icon-192.png">
 <link rel="icon" href="icon-192.png">
-<script>if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(function (e) { console.warn('SW', e); });</script>
+<script>
+/* Si falta algún archivo (primera vez con mala cobertura), la app no se abre a medias: avisa y se reintenta sola.
+   Después de cargar la página se guarda entera en el móvil (service worker) para abrir sin conexión. */
+(function () {
+  var K = 'gis_reintentos', n = 0, fin = false;
+  try { n = +sessionStorage.getItem(K) || 0; } catch (e) {}
+  window.addEventListener('error', function (e) {
+    var t = e.target;
+    if (!fin && t && (t.tagName === 'SCRIPT' || (t.tagName === 'LINK' && t.rel === 'stylesheet'))) window.gisFalta = true;
+  }, true);
+  window.addEventListener('load', function () {
+    fin = true;
+    if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(function (e) { console.warn('SW', e); });
+    try { sessionStorage.setItem(K, window.gisFalta ? n + 1 : 0); } catch (e) {}
+    if (!window.gisFalta) return;
+    var a = document.getElementById('arranque') || document.body.appendChild(document.createElement('div'));
+    a.id = 'arranque';
+    a.innerHTML = '<b>GIS SIEN 111</b><span style="text-align:center;padding:0 24px">Falta descargar parte de la app por la mala cobertura.<br>Déjala abierta: se reintenta sola.</span><button class="btn" id="gisReintentar">Reintentar ahora</button>';
+    var otra = function () { location.reload(); };
+    document.getElementById('gisReintentar').onclick = otra;
+    window.addEventListener('online', otra);
+    if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('controllerchange', otra);   // ya se ha guardado entera
+    setTimeout(otra, Math.min(3000 * (n + 1), 20000));
+  });
+})();
+</script>
 <link rel="stylesheet" href="lib/leaflet/leaflet.css">
 <link rel="stylesheet" href="lib/geoman/leaflet-geoman.css">
 <style>
@@ -113,6 +138,8 @@
   .per.viejo { opacity: .45; border-style: dashed; }
   .lbl { background: rgba(255,255,255,.85); border: 0; box-shadow: none; font-weight: 600; font-size: 12px; padding: 1px 4px; }
   .lbl:before { display: none; }
+  .lbl.leaflet-tooltip-right { translate: 0 -50%; }
+  .lbl.leaflet-tooltip-center { translate: -50% -50%; }
   .pop b { display: block; font-size: 15px; }
   .pop table { border-collapse: collapse; margin-top: 4px; font-size: 13px; }
   .pop td { padding: 1px 6px 1px 0; vertical-align: top; }

@@ -1,6 +1,6 @@
 /* GIS SIEN 111 — service worker: app y mapas disponibles sin conexión.
    Al cambiar cualquier archivo de la app, sube VERSION para que los móviles se actualicen. */
-const VERSION = 'gis-app-v3.12.0';
+const VERSION = 'gis-app-v3.13.0';
 const TILE_CACHE = 'gis-tiles';       // mapas descargados a propósito: no se borran nunca solos
 const NAV_CACHE = 'gis-tiles-nav';    // mapas vistos al navegar: se guardan para sin conexión, con un tope
 const NAV_MAX = 3500;                 // ~70-120 MB como mucho; al pasarlo se borran los más antiguos
@@ -14,10 +14,14 @@ const LIBS = [
   './lib/geoman/leaflet-geoman.css', './lib/geoman/leaflet-geoman.min.js', './lib/jszip/jszip.min.js'
 ];
 // Tiempo máximo de espera a la red para los mapas. Con cobertura mala es mejor tirar de lo guardado que dejar la app colgada.
-const ESPERA_TESELA = 9000;
+const ESPERA_TESELA = 9000;     // no hay nada parecido guardado: se espera esto y, si no llega, se deja en blanco
+const ESPERA_CORTA = 1200;      // hay un mapa menos detallado guardado: se enseña ese y el bueno sigue bajando por detrás
+const LIMITE_TESELA = 45000;    // tiempo máximo para que acabe de bajar por detrás
+const MAX_FONDO = 60;           // descargas por detrás a la vez: al mover el mapa se abandonan las más antiguas
+const espera = ms => new Promise(r => setTimeout(r, ms));   // devuelve undefined
 // PNG transparente de 1x1 para teselas que no están descargadas (marcado para no guardarlo nunca como bueno)
 const VACIA = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII='), c => c.charCodeAt(0));
-const vacia = () => new Response(VACIA, { headers: { 'Content-Type': 'image/png', 'X-Gis-Vacia': '1' } });
+const vacia = () => new Response(VACIA, { headers: { 'Content-Type': 'image/png', 'Cache-Control': 'no-store', 'X-Gis-Vacia': '1' } });
 
 // Comprueba que las librerías están guardadas y reintenta las que falten. Devuelve las que no se han podido guardar.
 async function cachearLibs() {
@@ -30,17 +34,37 @@ async function cachearLibs() {
   return faltan;
 }
 
+/* Instalar: o se guarda la app entera o no se activa. Con mala cobertura se reintenta lo que falte, y lo que ya se ha guardado
+   sirve para la próxima vez. «no-cache» pregunta siempre al servidor, pero no vuelve a bajar lo que no ha cambiado. */
+async function guardarArchivo(c, u) {
+  if (await c.match(u)) return true;
+  try { const r = await conEspera(new Request(u, { cache: 'no-cache' }), 60000); if (r.ok) { await c.put(u, r); return true; } } catch (err) {}
+  return false;
+}
+async function guardarApp() {
+  const c = await caches.open(VERSION);
+  let faltan = SHELL.concat(LIBS);
+  for (let i = 0; ; i++) {
+    const ok = await Promise.all(faltan.map(u => guardarArchivo(c, u)));
+    faltan = faltan.filter((u, k) => !ok[k]);
+    if (!faltan.length) return;
+    if (i >= 4) throw new Error('Faltan archivos de la app: ' + faltan.length);
+    await espera(1500 * (i + 1));
+  }
+}
 self.addEventListener('install', e => {
-  e.waitUntil((async () => {
-    const c = await caches.open(VERSION);
-    await c.addAll(SHELL.concat(LIBS).map(u => new Request(u, { cache: 'reload' })));
-    await self.skipWaiting();
-  })());
+  e.waitUntil(guardarApp().then(() => self.skipWaiting()));
 });
 
 // La app pregunta si está lista para usarse sin conexión; se reintenta lo que falte y se le responde
 self.addEventListener('message', e => {
   if (e.data === 'version') { if (e.source) e.source.postMessage({ tipo: 'version', v: VERSION }); return; }
+  if (e.data && e.data.tipo === 'repasar') {   // ha vuelto la cobertura: se bajan las teselas en pantalla que no estaban guardadas
+    const cola = (e.data.urls || []).slice(0, 200);
+    const tanda = async () => { while (cola.length) { const u = cola.shift(); if (esTesela(new URL(u)) && !(await buscarTesela(u))) await porDetras(u, bajarTesela(u)); } };
+    e.waitUntil(Promise.all(Array.from({ length: 6 }, tanda)));
+    return;
+  }
   if (e.data !== 'comprobarLibs') return;
   e.waitUntil(cachearLibs().then(faltan => { if (e.source) e.source.postMessage({ tipo: 'libs', faltan: faltan.length }); }));
 });
@@ -100,7 +124,7 @@ async function ampliar(buscar, url) {
         ctx.imageSmoothingEnabled = true;
         ctx.drawImage(bmp, sx, sy, lado, lado, 0, 0, 256, 256);
         const blob = await cv.convertToBlob(t.png ? { type: 'image/png' } : { type: 'image/jpeg', quality: 0.85 });
-        return new Response(blob, { headers: { 'Content-Type': blob.type, 'X-Gis-Ampliada': '1' } });
+        return new Response(blob, { headers: { 'Content-Type': blob.type, 'Cache-Control': 'no-store', 'X-Gis-Ampliada': '1' } });
       } catch (err) { return null; }
     }
   }
@@ -131,7 +155,51 @@ async function guardarVista(u, r) {
   } catch (err) {}
 }
 
-// Si al abrir la app no hay red, durante un rato se sirve todo lo guardado (así nunca se mezclan versiones)
+/* Con cobertura floja cada tesela puede tardar muchos segundos. Para no dejar el mapa en blanco:
+   1) si llega enseguida, se enseña;  2) si no, y hay un mapa menos detallado guardado de esa zona, se enseña ampliado;
+   3) la buena sigue bajando, se guarda y se avisa a la app para que la cambie en pantalla. */
+const bajando = new Map();   // url → { p: promesa de {b, h} o null, guardada, ctrl, fondo }
+let flojaHasta = 0;          // hace poco una tesela tardaba: las siguientes ya no esperan tanto
+function bajarTesela(u) {
+  let t = bajando.get(u);
+  if (t) { t.fondo = false; return t; }
+  const ctrl = new AbortController(), tm = setTimeout(() => ctrl.abort(), LIMITE_TESELA);
+  t = { ctrl, fondo: false };
+  t.p = (async () => {
+    try {
+      const r = await fetch(u, { mode: 'cors', signal: ctrl.signal });
+      if (!r.ok) return null;
+      const b = await r.blob();
+      return { b, h: { 'Content-Type': r.headers.get('Content-Type') || b.type, 'Content-Length': String(b.size) } };
+    } catch (err) { return null; }
+    finally { clearTimeout(tm); bajando.delete(u); }
+  })();
+  t.guardada = t.p.then(x => (x ? guardarVista(u, new Response(x.b, { headers: x.h })).then(() => true) : false));
+  bajando.set(u, t);
+  return t;
+}
+async function porDetras(u, t) {
+  t.fondo = true;
+  const enFondo = [...bajando.values()].filter(x => x.fondo);
+  if (enFondo.length > MAX_FONDO) enFondo[0].ctrl.abort();
+  if (await t.guardada) for (const c of await self.clients.matchAll({ type: 'window' })) c.postMessage({ tipo: 'tesela', u });
+}
+async function servirTesela(e, url) {
+  const u = e.request.url, buena = x => new Response(x.b, { headers: x.h });
+  const hit = await buscarTesela(u);
+  if (hit) return hit;
+  const t = bajarTesela(u), corta = Date.now() < flojaHasta ? 250 : ESPERA_CORTA;
+  e.waitUntil(t.guardada);
+  let r = await Promise.race([t.p, espera(corta)]);   // undefined: sigue bajando · null: no se ha podido
+  if (r) { flojaHasta = 0; return buena(r); }
+  const parecida = await ampliar(buscarTesela, url);
+  if (r === undefined) {
+    flojaHasta = Date.now() + 20000;
+    if (!parecida) { r = await Promise.race([t.p, espera(ESPERA_TESELA - corta)]); if (r) return buena(r); }
+    if (r === undefined) e.waitUntil(porDetras(u, t));
+  }
+  return parecida || vacia();
+}
 
 self.addEventListener('fetch', e => {
   const req = e.request;
@@ -141,22 +209,12 @@ self.addEventListener('fetch', e => {
 
   if (esTesela(url)) { // mapas y elevación: primero el móvil; si no, la red (y se guardan); sin red, ampliación
     const descarga = req.headers.get('X-Gis-Descarga') === '1';   // la pide «Descargar mapas»: la guarda la propia app
-    e.respondWith((async () => {
+    if (!descarga) { e.respondWith(servirTesela(e, url)); return; }
+    e.respondWith((async () => {   // descarga: sin trucos, o la tesela real o un fallo (para que la reintente)
       const hit = await buscarTesela(req.url);
       if (hit) return hit;
-      if (descarga) {   // sin trucos: o la tesela real o un fallo (para que la descarga la reintente)
-        try { const r = await conEspera(req.url, 20000, { mode: 'cors' }); if (r.ok || r.status === 404) return r; } catch (err) {}
-        return new Response('', { status: 504 });
-      }
-      try {
-        const r = await conEspera(req.url, ESPERA_TESELA, { mode: 'cors' });
-        if (r.ok) { guardarVista(req.url, r.clone()); return r; }
-      } catch (err) {
-        if (err && err.name !== 'AbortError' && navigator.onLine !== false) {   // servidor sin CORS: se pide tal cual (no se guarda)
-          try { return await conEspera(req, ESPERA_TESELA); } catch (err2) {}
-        }
-      }
-      return (await ampliar(buscarTesela, url)) || vacia();
+      try { const r = await conEspera(req.url, 20000, { mode: 'cors' }); if (r.ok || r.status === 404) return r; } catch (err) {}
+      return new Response('', { status: 504 });
     })());
     return;
   }

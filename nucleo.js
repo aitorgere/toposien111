@@ -171,19 +171,41 @@ window.addEventListener('online', () => doSync());
 window.addEventListener('offline', () => setOnline(false));
 // Las consultas se dan por perdidas antes (12 s) para pasar pronto a lo guardado en el móvil con cobertura débil;
 // los envíos y las descargas pesadas esperan más (25 s) para no repetir algo que el servidor ya ha recibido.
-const LLAMADAS_LARGAS = /^(guardarOperacion|subirCapa|subirFoto|cargarFoto|enviarAportacion|borrarAportacion|eliminarOperacion|activarOperacion|exportarArchivo|login|logout)$/;
-async function rpc(fn, args, timeout = LLAMADAS_LARGAS.test(fn) ? 25000 : 12000) {
+const LLAMADAS_LARGAS = /^(cargarCapa|guardarOperacion|subirCapa|subirFoto|cargarFoto|enviarAportacion|borrarAportacion|eliminarOperacion|activarOperacion|exportarArchivo|login|logout)$/;
+// A los envíos grandes (fotos, capas) se les suma tiempo según lo que pesan: con un límite fijo, una foto con mala
+// cobertura se cortaba siempre a medias y volvía a empezar. (24 kbps como mínimo; 300 KB → unos 2 min como mucho.)
+const ESPERA_CUERPO = 20000;   // sin recibir nada durante este tiempo, la respuesta se da por cortada
+async function leerRespuesta(resp) {
+  if (!resp.body || !resp.body.getReader) return resp.text();
+  const rd = resp.body.getReader(), dec = new TextDecoder();
+  let txt = '';
+  for (;;) {
+    let t;
+    const corte = new Promise((_, no) => { t = setTimeout(() => no(new Error('cortada')), ESPERA_CUERPO); });
+    let r;
+    try { r = await Promise.race([rd.read(), corte]); }
+    catch (e) { rd.cancel().catch(() => {}); throw e; }
+    finally { clearTimeout(t); }
+    if (r.done) return txt + dec.decode();
+    txt += dec.decode(r.value, { stream: true });
+  }
+}
+async function rpc(fn, args, timeout) {
   if (!/^https:\/\/script\.google(usercontent)?\.com\//.test(API_URL)) throw new Error('Falta configurar API_URL en config.js');
+  const cuerpo = JSON.stringify({ fn, token: TOKEN, args });
+  if (!timeout) timeout = LLAMADAS_LARGAS.test(fn) ? 25000 + cuerpo.length / 3 : 12000;
   const ctrl = new AbortController(), tm = setTimeout(() => ctrl.abort(), timeout);
-  let resp;
+  let resp, txt;
   try {
-    resp = await fetch(API_URL, { method: 'POST', body: JSON.stringify({ fn, token: TOKEN, args }), signal: ctrl.signal });
+    resp = await fetch(API_URL, { method: 'POST', body: cuerpo, signal: ctrl.signal });
+    clearTimeout(tm);
+    txt = await leerRespuesta(resp);
   } catch (e) {
     setOnline(false);
     const err = new Error('Sin conexión'); err.offline = true; throw err;
   } finally { clearTimeout(tm); }
   let j;
-  try { j = await resp.json(); } catch (e) {
+  try { j = JSON.parse(txt); } catch (e) {
     // Respuesta que no es del servidor (wifi con página de acceso, error pasajero de Google…): se trata como temporal
     const err = new Error('El servidor no responde bien (revisa la cobertura o la implementación de Apps Script)'); err.temporal = true; throw err;
   }
@@ -221,24 +243,29 @@ async function flushOutbox() {
   flushing = true;
   const usuario = ME.usuario;
   const sigueSesion = () => ME && ME.usuario === usuario;
+  const saltados = new Set();   // con una foto o capa que no acaba de subir: se deja para la próxima vuelta y se sigue con el resto
+  let enviados = 0;
   try {
     while (outbox.length && sigueSesion()) {
       if (guardandoP) await guardandoP.catch(() => {});   // una publicación en curso va antes: si no, chocaría con ella misma
-      const it = outbox[0];
+      const it = outbox.find(x => !saltados.has(x.qid) && !(saltados.size && x.tipo === 'borrarApo'));   // una solicitud aceptada no se borra antes de publicarla
       if (!it || !sigueSesion()) break;
       let quitar = true;
       try {
         if (it.tipo === 'guardar') await enviarGuardado(it);
         else if (it.tipo === 'aportacion') {
           const af = JSON.parse(it.feat);
-          if (af.properties && af.properties.fotos) { await subirFotosDe(af.properties); const pj = jsonPropuesta(af); it.feat = pj ? pj.json : JSON.stringify(af); saveOutbox(); }
+          if (af.properties && af.properties.fotos) { await subirFotosDe(af.properties, () => { it.feat = JSON.stringify(af); return saveOutbox(); }); const pj = jsonPropuesta(af); it.feat = pj ? pj.json : JSON.stringify(af); saveOutbox(); }
           await api('enviarAportacion', it.opId, it.feat); toast('Solicitud pendiente enviada ✓'); propSig = '';
         }
         else if (it.tipo === 'borrarApo') await api('borrarAportacion', it.id);
       } catch (e) {
         if (!sigueSesion()) break;                 // sesión caducada: la cola sigue guardada en el móvil para cuando vuelva a entrar
         if (it.tipo === 'guardar' && /CONFLICTO/.test(e.message)) { if (!(await yaPublicado(it))) quitar = await resolverConflicto(it); }
-        else if (esTemporal(e)) break;             // se reintenta en el siguiente ciclo
+        else if (esTemporal(e)) {                  // se reintenta en el siguiente ciclo
+          if (e.pesado) { saltados.add(it.qid); continue; }
+          break;
+        }
         else {
           it.intentos = (it.intentos || 0) + 1; it.ultimoError = e.message;
           if (it.intentos < MAX_INTENTOS) { saveOutbox(); break; }
@@ -247,9 +274,12 @@ async function flushOutbox() {
       }
       if (!quitar || !sigueSesion()) break;
       outbox = outbox.filter(x => x.qid !== it.qid);
-      saveOutbox();
+      saveOutbox(); enviados++;
     }
-  } finally { flushing = false; updateStatus(); }
+  } finally {
+    flushing = false; updateStatus();
+    if (enviados) setTimeout(doSync, 300);   // para ver ya el resultado (la cola va aparte de la sincronización)
+  }
 }
 /* Guarda en «Cambios recuperados» lo que no se ha podido enviar. Devuelve false si no se pudo guardar (entonces sigue en la cola). */
 async function rescatarPendiente(it, motivo) {
@@ -275,7 +305,8 @@ async function subirCapasDe(capas) {
     if (!c.local) continue;
     const fc = capaCache[c.id] || await DB.get('capa:' + c.id);
     if (!fc) continue;
-    const id = await api('subirCapa', c.nombre, JSON.stringify(fc));
+    let id;
+    try { id = await api('subirCapa', c.nombre, JSON.stringify(fc)); } catch (e) { e.pesado = true; throw e; }
     await DB.set('capa:' + id, fc);
     capaCache[id] = fc;
     if (capaLayers[c.id]) { capaLayers[id] = capaLayers[c.id]; delete capaLayers[c.id]; }
@@ -289,7 +320,7 @@ async function enviarGuardado(it) {
   const nuevos = await subirCapasDe(data.capas);
   if (Object.keys(nuevos).length) saveOutbox();
   const cambios = it.cambios = Object.assign(it.cambios || {}, nuevos);   // se conservan si hay que reintentar
-  for (const f of ((data.features && data.features.features) || [])) if (f.properties && f.properties.fotos) await subirFotosDe(f.properties);
+  for (const f of ((data.features && data.features.features) || [])) if (f.properties && f.properties.fotos) await subirFotosDe(f.properties, saveOutbox);   // cada foto subida se anota: si se corta, no se repite
   const r = JSON.parse(await api('guardarOperacion', JSON.stringify(data), !!it.forzar));
   data.id = r.id; data.version = r.version; data.modificadoPor = ME.nombre;
   // Si mientras se enviaba se ha puesto en la cola algo más nuevo de la misma operación, va detrás (no es un conflicto)
@@ -299,7 +330,7 @@ async function enviarGuardado(it) {
   if (op.id === r.id) {
     op.version = r.version; op.modificadoPor = ME.nombre;
     (op.capas || []).forEach(c => { if (cambios[c.id]) { c.id = cambios[c.id]; delete c.local; } });
-    applyPermissions(); renderCapList();
+    applyPermissions(true); renderCapList();
   }
   toast(`«${data.nombre}» publicada (cambios hechos sin conexión) ✓`, 4000);
 }
@@ -310,7 +341,7 @@ async function yaPublicado(it) {
     const cur = JSON.parse(await api('cargarOperacion', it.opId));
     if (JSON.stringify(cur.features || null) !== JSON.stringify(it.data.features || null)) return false;
     cur.id = it.opId; await DB.set('op:' + it.opId, cur);
-    if (op.id === it.opId) { op.version = cur.version; op.modificadoPor = cur.modificadoPor; applyPermissions(); }
+    if (op.id === it.opId) { op.version = cur.version; op.modificadoPor = cur.modificadoPor; applyPermissions(true); }
     toast(`«${it.data.nombre}» publicada ✓`, 3000);
     return true;
   } catch (e) { return false; }

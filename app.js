@@ -9,16 +9,17 @@ async function doSync() {
   if (syncBusy) { syncOtraVez = true; return; }   // al acabar la actual se lanza otra (p. ej. con una posición nueva)
   syncBusy = true; ultSync = Date.now();
   try {
-    await flushOutbox();
+    flushOutbox().catch(e => console.warn('cola', e));   // va por su cuenta: una foto que tarda en subir no retrasa tu posición ni los cambios de los demás
     const pos = pendingPos, id = op.id || '';
     const r = JSON.parse(await rpc('sync', [id, pos], 15000));
     ultSyncOk = Date.now();
+    if (pendCrear && op._nueva && !guardandoP) { pendCrear = false; toast('Ya hay cobertura: pulsa «Guardar como operación» para publicarla', 8000); }
     if (pendingPos === pos) pendingPos = null;
     const mismo = (op.id || '') === id;   // si mientras tanto se ha cambiado de mapa, esta respuesta es del anterior
     if (!mismo) { syncOtraVez = true; r.version = 0; r.borrada = false; r.aportaciones = r.posiciones = null; }
     if (op.id && r.borrada) quitarAbierta(op.id);
     if (op.id && r.borrada) toast('Esta operación ya no existe en el servidor', 4000);
-    if (op.id && r.version && r.version > (op.version || 0) && !guardadoPendiente(op.id)) {
+    if (op.id && r.version && r.version > (op.version || 0) && !guardadoPendiente(op.id) && !guardandoP) {
       // Con algo a medias (formulario abierto, dibujando, editando, midiendo…) se espera: se recarga en la siguiente
       const ocupado = pending || !$('modal').hidden || modoOcupado() || borrEditando();
       if (!isDirty && !ocupado) { if (await abrir(op.id, true)) toast('Mapa actualizado por ' + r.modificadoPor); }
@@ -63,10 +64,15 @@ async function entrar(r) {
   layersCtl.addOverlay(posGroup, 'Personal (ubicación)'); posGroup.addTo(map);
   startWatch(); iniciarBrujula(false); pedirPantalla();   // tu posición en el mapa para todos (compartirla depende de tu usuario y de estar en una operación)
   actualizarShareBar();
-  const inicial = ACTIVA || lsGet('gis_ultima');
+  const ultima = lsGet('gis_ultima'), inicial = ACTIVA || (ultima !== 'nueva' && ultima);
   applyPermissions(); renderList(); writeForm();
-  if (inicial) abrir(inicial).then(ok => { if (ok === false) irALibre(); });
-  else irALibre();
+  const abrirInicial = () => {
+    if (inicial) abrir(inicial).then(ok => { if (ok === false) irALibre(); });
+    else irALibre();
+  };
+  // Si la app se cerró creando una operación nueva, se sigue con ella (si es de hoy; si no, queda en Abrir)
+  if (ultima === 'nueva' && esAdmin()) abrirNueva(12).then(ok => { if (ok === false) abrirInicial(); });
+  else abrirInicial();
   pedirAlmacenPersistente().then(infoAlmacen);   // que el móvil no borre los datos sin conexión
   comprobarSinConexion();
   setTimeout(() => { if (window.gisHerr && gisHerr.revisarTrack) gisHerr.revisarTrack(); }, 2500);   // ¿track a medias?
@@ -77,14 +83,15 @@ async function entrar(r) {
 // Respuesta del servidor que llega cuando ya se trabajaba con lo guardado (arranque con cobertura lenta)
 function actualizarYo(r) {
   if (!ME || !r || !r.usuario || r.usuario.usuario !== ME.usuario) return;
+  const mismoRol = ME.rol === r.usuario.rol;
   ME = r.usuario; LIBRO_URL = r.libroUrl || LIBRO_URL;
   lsSet('gis_me', JSON.stringify({ usuario: r.usuario, activa: r.activa, libroUrl: r.libroUrl }));
   $('meTxt').textContent = `${ME.nombre} (${ME.rol})`;
   if (LIBRO_URL) $('lnkUsuarios').href = LIBRO_URL;
-  actualizarShareBar(); applyPermissions(); refreshTitle();
+  actualizarShareBar(); applyPermissions(mismoRol); refreshTitle();
 }
 function salirLocal(msg) {
-  guardarLibre(); aperturaN++; abriendo = null; libreListo = false; porEntrar = '';
+  guardarSuelto(); aperturaN++; abriendo = null; libreListo = false; porEntrar = '';
   guardarCambiosLocales();   // si la sesión caduca con cambios sin publicar, se recuperan al volver a entrar
   TOKEN = null; ME = null; lsDel('gis_token');
   clearInterval(syncTimer); stopWatch();
@@ -94,10 +101,27 @@ function salirLocal(msg) {
   $('panel').hidden = true;
   mostrarLogin(msg);
 }
+/* Al salir se borra la sesión, y para volver a entrar hace falta el servidor: sin cobertura te quedarías fuera de la app */
+async function salirSesion() {
+  toast('Comprobando la conexión…', 12000);
+  await dejarActual();   // lo que falte por publicar queda en la cola de tu usuario
+  let red = true;
+  try { await rpc('yo', [], 8000); } catch (err) { red = !(err.offline || err.temporal); }
+  if (!ME) return;   // la sesión ya había caducado
+  if (red && outbox.length) await Promise.race([flushOutbox(), new Promise(r => setTimeout(r, 10000))]);
+  $('toast').classList.remove('show');
+  const go = () => { rpc('logout', []).catch(() => {}); setTimeout(() => salirLocal('Has salido.'), 50); };
+  const n = outbox.length, avisos = [];
+  if (!red) avisos.push('<b>No hay conexión.</b> Si sales ahora, no podrás volver a entrar en la app, ni ver los mapas guardados, hasta que tengas cobertura.');
+  if (n) avisos.push(`Tienes ${n} ${n > 1 ? 'envíos pendientes' : 'envío pendiente'} de publicar. Se queda${n > 1 ? 'n' : ''} en este móvil y saldrá${n > 1 ? 'n' : ''} cuando vuelvas a entrar con tu usuario.`);
+  if (esAdmin() && await DB.get(nuevaKey())) avisos.push('Tienes una operación nueva sin publicar. Se queda guardada en este móvil: la encontrarás en «Abrir» cuando vuelvas a entrar con tu usuario.');
+  if (!avisos.length) { go(); return; }
+  modal(`<h3>¿Seguro que quieres salir?</h3>${avisos.map(a => `<p>${a}</p>`).join('')}<button class="btn" onclick="closeModal()">Quedarme</button><button class="btn del" id="sSalir">Salir igualmente</button>`);
+  $('sSalir').onclick = () => { closeModal(); go(); };
+}
 $('btnSalir').onclick = e => {
   e.preventDefault();
-  const go = () => { descartarCambios(); rpc('logout', []).catch(() => {}); setTimeout(() => salirLocal('Has salido.'), 50); };
-  isDirty ? confirmBox('Hay cambios sin guardar. ¿Salir igualmente?', 'Salir', go) : go();
+  salirSesion();
 };
 $('lOk').onclick = () => {
   const u = $('lUser').value.trim(), p = $('lPin').value.trim(), c = $('lConfWrap').hidden ? '' : $('lConf').value.trim();
@@ -378,21 +402,41 @@ function descargarSugerida() {
 async function prepararOp() {
   if (!op.id) { toast('Abre una operación primero'); return; }
   const id = op.id;
-  toast('Guardando la operación en el móvil…', 10000);
+  toast('Guardando la operación en el móvil…', 120000);
   try {
-    const { d } = await cargarOpDatos(id, true);
-    let faltan = 0;
-    for (const c of d.capas || []) {
-      if (await DB.get('capa:' + c.id)) continue;
-      try { await DB.set('capa:' + c.id, JSON.parse(await api('cargarCapa', c.id))); } catch (e) { faltan++; }
-    }
-    try { await DB.set('base:' + id, JSON.parse(await api('cargarCapaBase', id))); } catch (e) {}
-    await pedirAlmacenPersistente(); comprobarSinConexion(); infoAlmacen();
+    const { d, local } = await cargarOpDatos(id, true);
+    // Se cuenta todo lo que no se haya podido guardar: decir «lista» sin estarlo es peor que no decir nada
+    let sinRed = local && !guardadoPendiente(id), capas = 0, fotos = 0, base = false;
+    const bajar = async (clave, pedir) => {   // true si queda guardado en el móvil
+      if (await DB.get(clave)) return true;
+      for (let i = 0; i < 2 && !sinRed; i++) {
+        try { const v = await pedir(); if (v && await DB.set(clave, v)) return true; } catch (e) { if (e.offline && i) sinRed = true; }
+      }
+      return false;
+    };
+    for (const c of d.capas || []) if (!(await bajar('capa:' + c.id, async () => JSON.parse(await api('cargarCapa', c.id))))) capas++;
+    if (!sinRed) { try { base = await DB.set('base:' + id, JSON.parse(await api('cargarCapaBase', id))); } catch (e) { if (e.offline) sinRed = true; } }
+    if (!base) base = !!(await DB.get('base:' + id));
     const ids = new Set();
     ((d.features && d.features.features) || []).forEach(f => (f.properties && f.properties.fotos || []).forEach(x => ids.add(x)));
-    for (const fid of ids) { if (await DB.get('foto:' + fid)) continue; try { await DB.set('foto:' + fid, await api('cargarFoto', fid)); } catch (e) {} }
-    toast(faltan ? `Operación guardada, pero ${faltan} capas no se pudieron descargar` : 'Operación, capas y fotos guardadas en el móvil ✓ Ahora descarga los mapas de la zona.', 5000);
-    if (!faltan) setTimeout(op.descargaSugerida ? descargarSugerida : dialogoDescarga, 800);
+    for (const fid of ids) if (!(await bajar('foto:' + fid, () => api('cargarFoto', fid)))) fotos++;
+    await pedirAlmacenPersistente(); comprobarSinConexion(); infoAlmacen();
+    const falta = [];
+    if (capas) falta.push(capas > 1 ? capas + ' capas' : '1 capa');
+    if (fotos) falta.push(fotos > 1 ? fotos + ' fotos' : '1 foto');
+    if (!base) falta.push('la capa permanente (puntos de agua, helisuperficies…)');
+    if (libsFaltan > 0) falta.push('parte de la propia app');
+    if (falta.length || sinRed) {
+      $('toast').classList.remove('show');
+      modal(`<h3>⚠ La operación no está lista del todo</h3>
+        ${falta.length ? `<p>Falta por guardar en el móvil: <b>${esc(falta.join(', '))}</b>.</p>` : ''}
+        <p>${sinRed ? 'No hay conexión: lo que ya estaba guardado se puede usar, pero no he podido comprobar si hay una versión más nueva.' : 'El resto sí está guardado.'} Repítelo con buena cobertura: solo bajará lo que falte.</p>
+        <button class="btn" id="pOtra">Volver a intentarlo</button><button class="btn sec" onclick="closeModal()">Cerrar</button>`);
+      $('pOtra').onclick = () => { closeModal(); prepararOp(); };
+      return;
+    }
+    toast('Operación, capas y fotos guardadas en el móvil ✓ Ahora descarga los mapas de la zona.', 5000);
+    if (op.id === id) setTimeout(op.descargaSugerida ? descargarSugerida : dialogoDescarga, 800);
   } catch (e) { toast('No se pudo preparar: ' + e.message, 5000); }
 }
 $('btnDescargar').onclick = dialogoDescarga;

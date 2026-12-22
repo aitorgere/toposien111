@@ -40,6 +40,7 @@ let isDirty = false, showLabels = true, pending = null, edicionesN = 0;
 function nuevaOp() { return { id: null, nombre: '', tipo: 'Incendio forestal', fecha: new Date().toISOString().slice(0, 10), notas: '', base: false, permiso: 'solo_admin', capas: [], version: 0 }; }
 function setDirty(v) {
   if (v) { edicionesN++; anotarCambio(); }
+  if (v && op._nueva && ME) { clearTimeout(setDirty._t); setDirty._t = setTimeout(guardarNueva, 400); }
   if (v && !op.id && !op._nueva && ME) { clearTimeout(setDirty._t); setDirty._t = setTimeout(guardarLibre, 400); v = false; }
   if (v && op.id && ME) { clearTimeout(setDirty._c); setDirty._c = setTimeout(guardarCambiosLocales, 400); programarAutoPub(); }
   if (v) cambiosN++; else clearTimeout(autoPubT);
@@ -81,8 +82,8 @@ function autoPublicar() {
 }
 function estadoPub(txt) { const el = $('pub'); if (el) { el.textContent = txt || ''; el.hidden = !txt; } }
 function horaTxt(d) { d = d || new Date(); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); }
-document.addEventListener('visibilitychange', () => { if (document.hidden) { guardarCambiosLocales(); guardarLibre(); autoPublicar(); } });
-window.addEventListener('pagehide', () => { guardarCambiosLocales(); guardarLibre(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) { guardarCambiosLocales(); guardarSuelto(); autoPublicar(); } });
+window.addEventListener('pagehide', () => { guardarCambiosLocales(); guardarSuelto(); });
 /* ===================== Deshacer ===================== */
 /* Guarda cómo estaban los elementos del mapa antes de cada cambio (últimos 20 pasos).
    Con la publicación automática un borrado o un arrastre sin querer se sube solo: «↶» lo devuelve como estaba. */
@@ -139,16 +140,21 @@ function catOf(l) { const p = l.feature.properties; return CATS[p.cat] || CATS[D
 window.addEventListener('beforeunload', e => { if (isDirty) { e.preventDefault(); e.returnValue = ''; } });
 
 function refreshTitle() {
-  $('opName').firstChild.textContent = op.id ? (op.nombre || '(sin nombre)') : (op._nueva ? 'Operación nueva' : ME && !libreListo ? 'Abriendo…' : 'Mapa libre') + (op.nombre ? ' · ' + op.nombre : '');
-  $('opMode').textContent = !ME ? '' : op._nueva ? 'Nueva · sin guardar' : !op.id && !libreListo ? '' : !op.id ? 'Interno · solo en este dispositivo' : esAdmin() ? (op.id ? (op.id === ACTIVA ? 'Activa · ' : '') + 'v' + op.version : 'Sin guardar')
+  $('opName').firstChild.textContent = op.id ? (op.nombre || '(sin nombre)') : op._nueva ? (op.nombre || 'Operación nueva') : (ME && !libreListo ? 'Abriendo…' : 'Mapa libre') + (op.nombre ? ' · ' + op.nombre : '');
+  $('opMode').textContent = !ME ? '' : op._nueva ? 'Nueva · sin publicar' : !op.id && !libreListo ? '' : !op.id ? 'Interno · solo en este dispositivo' : esAdmin() ? (op.id ? (op.id === ACTIVA ? 'Activa · ' : '') + 'v' + op.version : 'Sin guardar')
     : op.id ? (op.id === ACTIVA ? 'Activa · ' : '') + PERMISOS[op.permiso || 'solo_admin'] : '';
 }
 
 /* ===================== Permisos en la interfaz ===================== */
-function applyPermissions() {
+// ligero: solo textos y botones, sin rehacer la barra de dibujo. Rehacerla cancela lo que se esté dibujando, así que
+// cuando los permisos no han cambiado (p. ej. acaba una publicación lenta) se usa siempre el modo ligero.
+function applyPermissions(ligero) {
+  if (!ligero) barraDibujo();
+  permisosTextos();
+}
+function barraDibujo() {
   try { map.pm.disableDraw(); map.pm.disableGlobalEditMode(); map.pm.disableGlobalRemovalMode(); map.pm.disableGlobalDragMode(); } catch (e) {}
   map.pm.removeControls();
-  botonDeshacer();
   const base = { position: 'topleft', drawCircle: false, drawCircleMarker: false, drawText: false, cutPolygon: false, rotateMode: false };
   if (puedeEditar()) {
     map.pm.addControls(base);
@@ -157,6 +163,9 @@ function applyPermissions() {
     map.pm.addControls(Object.assign({}, base, { editMode: false, dragMode: false, removalMode: false }));
     map.pm.setGlobalOptions({ layerGroup: borrGroup, snappable: true });
   }
+}
+function permisosTextos() {
+  botonDeshacer();
   document.querySelectorAll('.adm').forEach(e => e.hidden = !esAdmin());
   document.querySelectorAll('.mando').forEach(e => e.hidden = !esMando());
   $('tabPer').hidden = !op.id;
@@ -452,6 +461,7 @@ function coincide(l, q) {
 }
 let elPrimero = null;   // primer resultado: Intro lo abre
 function renderList() {
+  if ($('panel').hidden || $('tEl').hidden) return;   // la lista no se ve: se hace al abrir su pestaña
   const items = [], props = [], borrs = [];
   const q = normTxt(($('elBuscar') || {}).value || '').trim();
   let total = 0;
@@ -620,16 +630,18 @@ async function anadirFotoA(props, dataUrl) {
   props.fotos = props.fotos || [];
   props.fotos.push(id);
 }
-async function subirFotosDe(props) {
+async function subirFotosDe(props, alSubir) {
   if (!props || !props.fotos || !props.fotos.length) return;
   for (let i = 0; i < props.fotos.length; i++) {
     const id = props.fotos[i];
     if (String(id).indexOf('local_') !== 0) continue;
     const d = fotoCache[id] || await DB.get('foto:' + id);
     if (!d) { props.fotos.splice(i, 1); i--; continue; }
-    const nid = await api('subirFoto', d);
+    let nid;
+    try { nid = await api('subirFoto', d); } catch (e) { e.pesado = true; throw e; }
     DB.set('foto:' + nid, d); fotoCache[nid] = d;
     props.fotos[i] = nid;
+    if (alSubir) await alSubir();
   }
   if (!props.fotos.length) delete props.fotos;
 }

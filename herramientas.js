@@ -471,7 +471,8 @@
   crear('gisTrack', 'custom', 'Grabar track GPS (ruta andada → línea + GPX)', 'gis-ic-track', () => iniciarTrack());
 
   const _applyPermissions = applyPermissions;
-  applyPermissions = function () {
+  applyPermissions = function (ligero) {
+    if (ligero) { _applyPermissions(true); return; }
     if (modo) cancelarModo();
     _applyPermissions.apply(this, arguments);
     const dibuja = puedeEditar() || puedeProponer(), edita = puedeEditar();

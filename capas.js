@@ -102,11 +102,23 @@ function nuevaCapa(feats, nombreArchivo) {
     closeModal();
     const fc = { type: 'FeatureCollection', features: feats };
     op.capas = op.capas || [];
+    // La capa es de la operación en la que se añadió: si mientras se sube se cambia a otra, se añade a la suya en segundo plano
+    const opId = op.id, opNombre = op.nombre;
+    const aLaSuya = async capa => {
+      const pend = guardadoPendiente(opId), d = pend ? pend.data : await DB.get('op:' + opId);
+      if (!d) { toast(`No se pudo añadir la capa a «${opNombre}»: ábrela y vuelve a añadirla`, 7000); return; }
+      const data = JSON.parse(JSON.stringify(d));
+      data.id = opId; data.capas = (data.capas || []).concat([capa]);
+      await DB.set('op:' + opId, data);
+      await enqueue({ tipo: 'guardar', opId, data });
+      toast(`Capa añadida a «${opNombre}»`, 4000); doSync();
+    };
     const local = () => {
       const id = 'local_' + Date.now();
       capaCache[id] = fc; DB.set('capa:' + id, fc);
       const capa = { id, nombre, color, forzar: false, local: true };
-      op.capas.push(capa); buildCapa(capa); renderCapList(); setDirty(true); zoomCapa(id);
+      if (op.id !== opId) { aLaSuya(capa); return; }
+      op.capas = op.capas || []; op.capas.push(capa); buildCapa(capa); renderCapList(); setDirty(true); zoomCapa(id);
       toast(op.id ? 'Sin conexión: capa guardada en el móvil. Se subirá al guardar con cobertura.' : 'Capa añadida al mapa libre', 4000);
     };
     if (!op.id) { local(); return; }
@@ -114,6 +126,7 @@ function nuevaCapa(feats, nombreArchivo) {
     api('subirCapa', nombre, JSON.stringify(fc)).then(id => {
       capaCache[id] = fc; DB.set('capa:' + id, fc);
       const capa = { id, nombre, color, forzar: false };
+      if (op.id !== opId) { aLaSuya(capa); return; }
       op.capas = op.capas || []; op.capas.push(capa);
       buildCapa(capa); renderCapList(); setDirty(true);
       zoomCapa(id);

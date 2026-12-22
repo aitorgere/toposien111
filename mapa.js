@@ -36,10 +36,10 @@ map.pm.setLang('es');
 
 /* ===================== Estado de la operación ===================== */
 let op = nuevaOp();
-let isDirty = false, showLabels = true, pending = null;
+let isDirty = false, showLabels = true, pending = null, edicionesN = 0;
 function nuevaOp() { return { id: null, nombre: '', tipo: 'Incendio forestal', fecha: new Date().toISOString().slice(0, 10), notas: '', base: false, permiso: 'solo_admin', capas: [], version: 0 }; }
 function setDirty(v) {
-  if (v) anotarCambio();
+  if (v) { edicionesN++; anotarCambio(); }
   if (v && !op.id && !op._nueva && ME) { clearTimeout(setDirty._t); setDirty._t = setTimeout(guardarLibre, 400); v = false; }
   if (v && op.id && ME) { clearTimeout(setDirty._c); setDirty._c = setTimeout(guardarCambiosLocales, 400); programarAutoPub(); }
   if (v) cambiosN++; else clearTimeout(autoPubT);
@@ -81,8 +81,8 @@ function autoPublicar() {
 }
 function estadoPub(txt) { const el = $('pub'); if (el) { el.textContent = txt || ''; el.hidden = !txt; } }
 function horaTxt(d) { d = d || new Date(); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); }
-document.addEventListener('visibilitychange', () => { if (document.hidden) { guardarCambiosLocales(); autoPublicar(); } });
-window.addEventListener('pagehide', () => guardarCambiosLocales());
+document.addEventListener('visibilitychange', () => { if (document.hidden) { guardarCambiosLocales(); guardarLibre(); autoPublicar(); } });
+window.addEventListener('pagehide', () => { guardarCambiosLocales(); guardarLibre(); });
 /* ===================== Deshacer ===================== */
 /* Guarda cómo estaban los elementos del mapa antes de cada cambio (últimos 20 pasos).
    Con la publicación automática un borrado o un arrastre sin querer se sube solo: «↶» lo devuelve como estaba. */
@@ -131,15 +131,16 @@ document.addEventListener('keydown', e => {
 });
 function esAdmin() { return ME && ME.rol === 'admin'; }
 function esMando() { return ME && (ME.rol === 'admin' || ME.rol === 'mando'); }
-function puedeEditar() { return !!ME && (!op.id || esAdmin() || op.permiso === 'libre'); }
+// En el mapa libre no se dibuja hasta que se ha cargado lo que ya tenía (si no, se guardaría encima)
+function puedeEditar() { return !!ME && (op.id ? esAdmin() || op.permiso === 'libre' : !!op._nueva || libreListo); }
 function puedeProponer() { return !!ME && !!op.id && !puedeEditar(); }   // dibuja en su capa privada y solicita publicar
 function kindOf(l) { return l instanceof L.Marker ? 'punto' : l instanceof L.Polygon ? 'area' : 'linea'; }
 function catOf(l) { const p = l.feature.properties; return CATS[p.cat] || CATS[DEF_CAT[kindOf(l)]]; }
 window.addEventListener('beforeunload', e => { if (isDirty) { e.preventDefault(); e.returnValue = ''; } });
 
 function refreshTitle() {
-  $('opName').firstChild.textContent = op.id ? (op.nombre || '(sin nombre)') : (op._nueva ? 'Operación nueva' : 'Mapa libre') + (op.nombre ? ' · ' + op.nombre : '');
-  $('opMode').textContent = !ME ? '' : op._nueva ? 'Nueva · sin guardar' : !op.id ? 'Interno · solo en este dispositivo' : esAdmin() ? (op.id ? (op.id === ACTIVA ? 'Activa · ' : '') + 'v' + op.version : 'Sin guardar')
+  $('opName').firstChild.textContent = op.id ? (op.nombre || '(sin nombre)') : (op._nueva ? 'Operación nueva' : ME && !libreListo ? 'Abriendo…' : 'Mapa libre') + (op.nombre ? ' · ' + op.nombre : '');
+  $('opMode').textContent = !ME ? '' : op._nueva ? 'Nueva · sin guardar' : !op.id && !libreListo ? '' : !op.id ? 'Interno · solo en este dispositivo' : esAdmin() ? (op.id ? (op.id === ACTIVA ? 'Activa · ' : '') + 'v' + op.version : 'Sin guardar')
     : op.id ? (op.id === ACTIVA ? 'Activa · ' : '') + PERMISOS[op.permiso || 'solo_admin'] : '';
 }
 
@@ -363,12 +364,12 @@ function featureForm(l, isNew, isProp) {
     p.cat = $('fCat').value; p.nombre = $('fNom').value.trim(); p.unidad = $('fUni').value; p.notas = $('fNot').value.trim();
     closeModal(); pending = null;
     if (isProp) {
-      const f = l.toGeoJSON(); f.properties = Object.assign({}, p);
+      const f = l.toGeoJSON(), opId = op.id; f.properties = Object.assign({}, p);
       propGroup.removeLayer(l);
       toast('Enviando propuesta…', 10000);
-      api('enviarAportacion', op.id, JSON.stringify(f)).then(() => { toast('Propuesta enviada ✓'); propSig = ''; doSync(); })
+      api('enviarAportacion', opId, JSON.stringify(f)).then(() => { toast('Propuesta enviada ✓'); propSig = ''; doSync(); })
         .catch(err => {
-          if (err.offline) { enqueue({ tipo: 'aportacion', opId: op.id, feat: JSON.stringify(f) }); toast('Sin conexión: la propuesta se enviará al recuperar cobertura', 5000); }
+          if (err.offline) { enqueue({ tipo: 'aportacion', opId, feat: JSON.stringify(f) }); toast('Sin conexión: la propuesta se enviará al recuperar cobertura', 5000); }
           else toast('No se pudo enviar: ' + err.message, 5000);
         });
       return;
@@ -544,17 +545,25 @@ window.publicarBorr = async id => {
   if (l.pm && l.pm.enabled()) l.pm.disable();
   map.closePopup();
   const f = l.toGeoJSON(); f.properties = Object.assign({}, l.feature.properties);
-  const quitar = () => { borrGroup.removeLayer(l); guardarBorrador(); renderList(); };
+  // Todo va a la operación en la que estaba el dibujo, aunque mientras se envía se cambie a otra
+  const opId = op.id, clave = borrKey(), original = JSON.stringify(f);
+  const quitar = async () => {
+    if (op.id === opId && borrGroup.hasLayer(l)) { borrGroup.removeLayer(l); guardarBorrador(); renderList(); return; }
+    const fc = await DB.get(clave); if (!fc) return;
+    const i = (fc.features || []).findIndex(x => JSON.stringify(x) === original);
+    if (i >= 0) { fc.features.splice(i, 1); await DB.set(clave, fc); }
+    if (op.id === opId) cargarBorrador();
+  };
   toast('Enviando solicitud…', 10000);
   try {
     await subirFotosDe(f.properties);
     const pj = jsonPropuesta(f);
     if (!pj) { toast('Este dibujo es demasiado grande para enviarlo como solicitud. Divídelo en partes.', 6000); return; }
     const aviso = pj.tol ? ` (trazado simplificado a ±${pj.tol} m para poder enviarlo)` : '';
-    await api('enviarAportacion', op.id, pj.json);
+    await api('enviarAportacion', opId, pj.json);
     quitar(); toast('Solicitud enviada al jefe de sección ✓' + aviso, aviso ? 5000 : 2500); propSig = ''; doSync();
   } catch (err) {
-    if (err.offline) { enqueue({ tipo: 'aportacion', opId: op.id, feat: (jsonPropuesta(f) || { json: JSON.stringify(f) }).json }); quitar(); toast('Sin conexión: la solicitud se enviará al recuperar cobertura', 5000); }
+    if (err.offline) { enqueue({ tipo: 'aportacion', opId, feat: (jsonPropuesta(f) || { json: JSON.stringify(f) }).json }); quitar(); toast('Sin conexión: la solicitud se enviará al recuperar cobertura', 5000); }
     else toast('No se pudo enviar: ' + err.message, 5000);
   }
 };

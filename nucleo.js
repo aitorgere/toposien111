@@ -200,16 +200,16 @@ function api(fn, ...args) { return rpc(fn, args); }
 let outbox = [];
 const outboxKey = () => 'outbox:' + (ME ? ME.usuario : '');
 async function loadOutbox() { outbox = (await DB.get(outboxKey())) || []; updateStatus(); }
-function saveOutbox() { DB.set(outboxKey(), outbox); updateStatus(); }
+function saveOutbox() { const p = DB.set(outboxKey(), outbox); updateStatus(); return p; }
 function enqueue(item) {
   if (item.tipo === 'guardar') outbox = outbox.filter(x => !(x.tipo === 'guardar' && x.opId === item.opId));
   outbox.push(Object.assign({ qid: Date.now() + '_' + Math.random().toString(36).slice(2, 7) }, item));
-  saveOutbox();
+  return saveOutbox();   // promesa: false si el móvil no ha podido guardarlo
 }
 function guardadoPendiente(opId) { return outbox.find(x => x.tipo === 'guardar' && x.opId === opId); }
-/* Un envío pendiente solo sale de la cola cuando ha llegado al servidor o cuando sus datos están a salvo en el mapa libre.
+/* Un envío pendiente solo sale de la cola cuando ha llegado al servidor o cuando sus datos están a salvo en «Cambios recuperados».
    Los fallos temporales (sin red, respuesta rara, servidor ocupado, sesión caducada) se reintentan sin límite;
-   los demás se reintentan MAX_INTENTOS veces y después se copian al mapa libre antes de quitarlos de la cola. */
+   los demás se reintentan MAX_INTENTOS veces y después pasan a «Cambios recuperados» (nunca al mapa libre) antes de quitarlos de la cola. */
 const MAX_INTENTOS = 8;
 function esTemporal(e) {
   return !!(e && (e.offline || e.temporal ||
@@ -223,7 +223,9 @@ async function flushOutbox() {
   const sigueSesion = () => ME && ME.usuario === usuario;
   try {
     while (outbox.length && sigueSesion()) {
+      if (guardandoP) await guardandoP.catch(() => {});   // una publicación en curso va antes: si no, chocaría con ella misma
       const it = outbox[0];
+      if (!it || !sigueSesion()) break;
       let quitar = true;
       try {
         if (it.tipo === 'guardar') await enviarGuardado(it);
@@ -249,7 +251,7 @@ async function flushOutbox() {
     }
   } finally { flushing = false; updateStatus(); }
 }
-/* Copia al mapa libre lo que no se ha podido enviar. Devuelve false si no se pudo guardar (entonces sigue en la cola). */
+/* Guarda en «Cambios recuperados» lo que no se ha podido enviar. Devuelve false si no se pudo guardar (entonces sigue en la cola). */
 async function rescatarPendiente(it, motivo) {
   if (it.tipo === 'borrarApo') { toast('No se pudo borrar una solicitud pendiente: ' + motivo, 8000); return true; }
   let feats = [], capas = [];
@@ -257,14 +259,14 @@ async function rescatarPendiente(it, motivo) {
     if (it.tipo === 'guardar') { feats = ((it.data || {}).features || {}).features || []; capas = (it.data || {}).capas || []; }
     else if (it.tipo === 'aportacion') feats = [JSON.parse(it.feat)];
   } catch (e) {}
-  if ((feats.length || capas.length) && !(await anexarALibre(feats, capas))) return false;
+  if ((feats.length || capas.length) && !(await guardarRescate(it.opId, (it.data || {}).nombre, feats, capas, motivo))) return false;
   const que = it.tipo === 'guardar' ? `los cambios de «${esc((it.data || {}).nombre || 'la operación')}»` : 'una solicitud';
   const msg = `No se ha podido publicar ${que}: ${esc(motivo)}.`;
   if ($('modal').hidden) {
-    modal(`<h3>Cambio pendiente no enviado</h3><p>${msg}</p><p>No se ha perdido: está copiado en tu <b>mapa libre</b>. Revísalo y vuelve a publicarlo.</p>
+    modal(`<h3>Cambio pendiente no enviado</h3><p>${msg}</p><p>No se ha perdido: lo tienes en <b>Menú → Abrir → Cambios recuperados</b>. Desde ahí puedes volver a añadirlo a su operación.</p>
       <button class="btn" id="rOk">Entendido</button>`);
     $('rOk').onclick = closeModal;
-  } else toast(msg.replace(/<[^>]+>/g, '') + ' Está copiado en tu mapa libre.', 10000);
+  } else toast(msg.replace(/<[^>]+>/g, '') + ' Lo tienes en Abrir → Cambios recuperados.', 10000);
   return true;
 }
 async function subirCapasDe(capas) {
@@ -290,7 +292,10 @@ async function enviarGuardado(it) {
   for (const f of ((data.features && data.features.features) || [])) if (f.properties && f.properties.fotos) await subirFotosDe(f.properties);
   const r = JSON.parse(await api('guardarOperacion', JSON.stringify(data), !!it.forzar));
   data.id = r.id; data.version = r.version; data.modificadoPor = ME.nombre;
-  await DB.set('op:' + r.id, data);
+  // Si mientras se enviaba se ha puesto en la cola algo más nuevo de la misma operación, va detrás (no es un conflicto)
+  const q = guardadoPendiente(r.id), masNuevo = q && q !== it;
+  if (masNuevo) { q.data.version = r.version; await saveOutbox(); }
+  await DB.set('op:' + r.id, masNuevo ? q.data : data);
   if (op.id === r.id) {
     op.version = r.version; op.modificadoPor = ME.nombre;
     (op.capas || []).forEach(c => { if (cambios[c.id]) { c.id = cambios[c.id]; delete c.local; } });
@@ -312,12 +317,12 @@ async function yaPublicado(it) {
 }
 /* Devuelve true si el envío ya puede salir de la cola y false si debe quedarse para reintentarlo. */
 function resolverConflicto(it) {
-  const copiarALibre = () => anexarALibre((it.data.features || {}).features || [], it.data.capas || []);
-  const sinEspacio = () => { toast('No hay espacio en el móvil para copiar tus cambios al mapa libre: siguen pendientes', 8000); return false; };
+  const recuperar = () => guardarRescate(it.opId, it.data.nombre, (it.data.features || {}).features || [], it.data.capas || [], 'otra persona publicó a la vez');
+  const sinEspacio = () => { toast('No hay espacio en el móvil para guardar tus cambios aparte: siguen pendientes', 8000); return false; };
   if (!esAdmin()) {
-    return copiarALibre().then(ok => {
+    return recuperar().then(ok => {
       if (!ok) return sinEspacio();
-      toast('Tus cambios chocaban con otros más recientes. Los tienes copiados en tu mapa libre.', 8000);
+      toast(`Tus cambios en «${it.data.nombre}» chocaban con otros más recientes. Los tienes en Abrir → Cambios recuperados.`, 8000);
       if (op.id === it.opId) abrir(op.id, true);
       return true;
     });
@@ -325,7 +330,7 @@ function resolverConflicto(it) {
   return new Promise(res => {
     modal(`<h3>Conflicto al sincronizar</h3><p>Otra persona publicó cambios en «${esc(it.data.nombre)}» a la vez que tú.</p>
       <button class="btn" id="kMia">Publicar mi versión</button><button class="btn sec" id="kSuya">Quedarme con la otra</button>
-      <p class="muted">«Quedarme con la otra» descarta tus cambios en la operación, pero te los copia al mapa libre.</p>`);
+      <p class="muted">«Quedarme con la otra» descarta tus cambios en la operación, pero te los guarda en Abrir → Cambios recuperados.</p>`);
     $('kMia').onclick = () => {
       closeModal(); it.forzar = true; if (ME) saveOutbox();   // si falla por cobertura, se reintenta ya como «publicar mi versión»
       enviarGuardado(it).then(() => res(true)).catch(async e => {
@@ -335,9 +340,9 @@ function resolverConflicto(it) {
     };
     $('kSuya').onclick = () => {
       closeModal();
-      copiarALibre().then(ok => {
+      recuperar().then(ok => {
         if (!ok) { res(sinEspacio()); return; }
-        if (op.id === it.opId) abrir(op.id, true); toast('Copiados a tu mapa libre'); res(true);
+        if (op.id === it.opId) abrir(op.id, true); toast('Tus cambios están en Abrir → Cambios recuperados', 5000); res(true);
       });
     };
   });

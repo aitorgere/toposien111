@@ -2,7 +2,7 @@
    La app se reparte en varios archivos que se cargan en este orden (index.html): nucleo.js, mapa.js, capas.js,
    operaciones.js, posicion.js, app.js. Todos comparten las mismas variables globales. */
 /* ===================== Sincronización periódica ===================== */
-let syncBusy = false, syncTimer = null, avisoVersion = '';
+let syncBusy = false, syncTimer = null, avisoVersion = '', porEntrar = '', porEntrarN = 0;
 function borrEditando() { let e = false; borrGroup.eachLayer(l => { if (l.pm && l.pm.enabled && l.pm.enabled()) e = true; }); return e; }
 async function doSync() {
   if (!TOKEN || !ME) return;
@@ -10,23 +10,32 @@ async function doSync() {
   syncBusy = true; ultSync = Date.now();
   try {
     await flushOutbox();
-    const pos = pendingPos;
-    const r = JSON.parse(await rpc('sync', [op.id || '', pos], 15000));
+    const pos = pendingPos, id = op.id || '';
+    const r = JSON.parse(await rpc('sync', [id, pos], 15000));
     ultSyncOk = Date.now();
     if (pendingPos === pos) pendingPos = null;
+    const mismo = (op.id || '') === id;   // si mientras tanto se ha cambiado de mapa, esta respuesta es del anterior
+    if (!mismo) { syncOtraVez = true; r.version = 0; r.borrada = false; r.aportaciones = r.posiciones = null; }
+    if (op.id && r.borrada) quitarAbierta(op.id);
     if (op.id && r.borrada) toast('Esta operación ya no existe en el servidor', 4000);
     if (op.id && r.version && r.version > (op.version || 0) && !guardadoPendiente(op.id)) {
       // Con algo a medias (formulario abierto, dibujando, editando, midiendo…) se espera: se recarga en la siguiente
       const ocupado = pending || !$('modal').hidden || modoOcupado() || borrEditando();
-      if (!isDirty && !ocupado) { await abrir(op.id, true); toast('Mapa actualizado por ' + r.modificadoPor); }
+      if (!isDirty && !ocupado) { if (await abrir(op.id, true)) toast('Mapa actualizado por ' + r.modificadoPor); }
       else if (isDirty && avisoVersion !== op.id + ':' + r.version) { avisoVersion = op.id + ':' + r.version; toast(`${r.modificadoPor} ha publicado cambios. Guarda o recarga.`, 5000); }
     }
     if (r.aportaciones) renderAportaciones(r.aportaciones);
     if (r.posiciones) renderPosiciones(r.posiciones, r.ahora);
-    else if (posData.length) renderPosiciones([], r.ahora);
+    else if (mismo && posData.length) renderPosiciones([], r.ahora);
     if (r.activa !== ACTIVA) {
       ACTIVA = r.activa; refreshTitle();
-      if (ACTIVA && ACTIVA !== op.id && !isDirty && !pending && $('modal').hidden && !modoOcupado() && !esAdmin()) { await abrir(ACTIVA); toast('Se ha activado una operación nueva'); }
+      porEntrar = esAdmin() ? '' : ACTIVA; porEntrarN = 0;
+    }
+    // La operación activa se abre sola a la gente; si estaban con algo a medias, en cuanto terminen
+    if (porEntrar && (porEntrar === op.id || porEntrar !== ACTIVA)) porEntrar = '';
+    if (porEntrar && !abriendo && !isDirty && !pending && $('modal').hidden && !modoOcupado() && !borrEditando()) {
+      const cual = porEntrar; porEntrar = '';
+      if (await abrir(cual)) toast('Se ha activado una operación nueva'); else if (++porEntrarN < 3) porEntrar = cual;
     }
   } catch (e) {
     /* sin conexión: se reintenta en el siguiente ciclo */
@@ -56,7 +65,7 @@ async function entrar(r) {
   actualizarShareBar();
   const inicial = ACTIVA || lsGet('gis_ultima');
   applyPermissions(); renderList(); writeForm();
-  if (inicial) abrir(inicial).then(() => { if (!op.id) irALibre(); });
+  if (inicial) abrir(inicial).then(ok => { if (ok === false) irALibre(); });
   else irALibre();
   pedirAlmacenPersistente().then(infoAlmacen);   // que el móvil no borre los datos sin conexión
   comprobarSinConexion();
@@ -75,6 +84,7 @@ function actualizarYo(r) {
   actualizarShareBar(); applyPermissions(); refreshTitle();
 }
 function salirLocal(msg) {
+  guardarLibre(); aperturaN++; abriendo = null; libreListo = false; porEntrar = '';
   guardarCambiosLocales();   // si la sesión caduca con cambios sin publicar, se recuperan al volver a entrar
   TOKEN = null; ME = null; lsDel('gis_token');
   clearInterval(syncTimer); stopWatch();
@@ -119,7 +129,11 @@ document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => openPan
 $('btnGuardar').onclick = () => guardar().catch(() => {});
 $('btnNueva').onclick = nueva;
 $('btnVaciar').onclick = vaciarLibre;
-$('btnRecargar').onclick = () => { if (op.id) abrir(op.id); else listarOps(); };
+$('btnRecargar').onclick = () => {
+  if (!op.id) { listarOps(); return; }
+  const go = () => abrir(op.id, false, true);
+  isDirty ? confirmBox('Hay cambios sin publicar. ¿Descartarlos y cargar la última versión publicada?', 'Descartar y recargar', () => descartarCambios().then(go)) : go();
+};
 $('btnKML').onclick = () => exportar('kml');
 $('btnGeo').onclick = () => exportar('geojson');
 $('btnImport').onclick = () => { modoImport = 'dibujos'; $('fileIn').click(); };
@@ -363,15 +377,16 @@ function descargarSugerida() {
 
 async function prepararOp() {
   if (!op.id) { toast('Abre una operación primero'); return; }
+  const id = op.id;
   toast('Guardando la operación en el móvil…', 10000);
   try {
-    const { d } = await cargarOpDatos(op.id);
+    const { d } = await cargarOpDatos(id, true);
     let faltan = 0;
     for (const c of d.capas || []) {
       if (await DB.get('capa:' + c.id)) continue;
       try { await DB.set('capa:' + c.id, JSON.parse(await api('cargarCapa', c.id))); } catch (e) { faltan++; }
     }
-    try { await DB.set('base:' + op.id, JSON.parse(await api('cargarCapaBase', op.id))); } catch (e) {}
+    try { await DB.set('base:' + id, JSON.parse(await api('cargarCapaBase', id))); } catch (e) {}
     await pedirAlmacenPersistente(); comprobarSinConexion(); infoAlmacen();
     const ids = new Set();
     ((d.features && d.features.features) || []).forEach(f => (f.properties && f.properties.fotos || []).forEach(x => ids.add(x)));
@@ -409,7 +424,7 @@ if (TOKEN) {
   // Si ya habías entrado antes en este móvil se entra al momento con lo guardado, sin esperar al servidor;
   // su respuesta (rol, operación activa…) se aplica cuando llega. Si la sesión ha caducado, rpc pide volver a entrar.
   let dentro = false;
-  if (meCache && meCache.usuario) { dentro = true; arranqueRapido = true; entrar(meCache); }
+  if (meCache && meCache.usuario) { dentro = true; entrar(meCache); }
   rpc('yo', []).then(r => { if (dentro) actualizarYo(r); else entrar(r); }).catch(e => {
     if (dentro) return;   // ya se trabaja con lo guardado; si la sesión ha caducado, rpc ya ha pedido volver a entrar
     if (e.offline && meCache) { entrar(meCache); toast('Sin conexión: trabajando con lo guardado en el móvil', 4000); }

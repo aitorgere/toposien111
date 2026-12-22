@@ -34,6 +34,9 @@ async function guardar(auto) {
 }
 async function guardarYa(auto) {
   readForm();
+  // Todo lo que sigue es de ESTA operación. Si mientras se publica (cobertura lenta) se abre otra o el mapa libre, el
+  // resultado no puede tocar lo que haya entonces en pantalla: al salir, dejarActual() ya ha puesto los cambios en la cola.
+  const mia = op, sigue = () => op === mia;
   if (!op.nombre) { toast('Ponle un nombre a la operación'); if (!auto) { openPanel('tOp'); $('opNombre').focus(); } throw new Error('sin nombre'); }
   const nueva = !op.id;
   const eraNuevaDraft = !!op._nueva;
@@ -44,12 +47,16 @@ async function guardarYa(auto) {
   try {
     if (!nueva && guardadoPendiente(op.id)) { const e = new Error('cola'); e.offline = true; throw e; }   // respeta el orden de la cola
     for (const l of drawn.getLayers()) if (l.feature && l.feature.properties && l.feature.properties.fotos) await subirFotosDe(l.feature.properties);
+    if (!sigue()) return;
     await subirCapasDe(op.capas);
-    const data = snapshot();
+    if (!sigue()) return;
+    const data = snapshot(), enviado = huella(data);
     const r = JSON.parse(await api('guardarOperacion', JSON.stringify(data), false));
+    if (!sigue()) { await publicadaTrasSalir(r, data, enviado); return; }
     op.id = r.id; op.version = r.version; op.modificadoPor = ME.nombre; delete op._nueva;
     data.id = r.id; data.version = r.version; data.modificadoPor = ME.nombre;
     DB.set('op:' + r.id, data);
+    marcarAbierta(op.id, op.nombre);
     if (nueva) { if (!eraNuevaDraft) DB.del(libreKey()); lsSet('gis_ultima', op.id); writeForm(); }
     if (quedaPendiente()) { setDirty(true); guardarCambiosLocales(); }
     else { if (!nueva) borrarCambiosLocales(op.id); setDirty(false); }
@@ -57,15 +64,17 @@ async function guardarYa(auto) {
     estadoPub('Publicado ' + horaTxt());
     if (!auto) toast('Guardado y publicado ✓');
   } catch (err) {
+    if (!sigue()) return;   // ya está en la cola de envíos
     const conflicto = /CONFLICTO/.test(err.message || '');
     if ((err.offline || conflicto) && !nueva) {
       // Sin cobertura: a la cola. Conflicto (otro publicó antes): también a la cola, que comprueba si ya estaba publicado,
-      // pregunta qué hacer o lo copia al mapa libre
+      // pregunta qué hacer o lo guarda en «Cambios recuperados»
       const data = snapshot();
       await DB.set('op:' + op.id, data);
-      enqueue({ tipo: 'guardar', opId: op.id, data });
+      const enCola = await enqueue({ tipo: 'guardar', opId: data.id, data });
+      if (!sigue()) return;
       if (quedaPendiente()) { setDirty(true); guardarCambiosLocales(); }
-      else { borrarCambiosLocales(op.id); setDirty(false); }
+      else { if (enCola) borrarCambiosLocales(op.id); setDirty(false); }   // la copia de seguridad solo se borra si la cola se ha guardado
       applyPermissions(); estadoPub('');
       if (conflicto) { toast('Otra persona ha publicado cambios en esta operación a la vez que tú', 5000); flushOutbox(); }
       else {
@@ -81,15 +90,47 @@ async function guardarYa(auto) {
     throw err;
   }
 }
-/* Al abrir la app, la última operación se enseña al momento con la copia del móvil; la sincronización que se lanza
-   a la vez la recarga si en el servidor hay una versión más nueva. (Si hay cambios sin publicar se espera al servidor,
-   para comparar con la versión buena.) */
-let arranqueRapido = false;
-async function cargarOpDatos(id) {
+/* ===================== Mapas independientes ===================== */
+/* En pantalla hay UN mapa: una operación o el mapa libre. Nada de uno puede acabar en otro:
+   - aperturaN: cada vez que se cambia de mapa sube; lo que llegue tarde de una apertura anterior se descarta.
+   - dejarActual(): al salir de una operación con cambios sin publicar, se ponen en la cola y se publican solos en la suya.
+   - Los cambios que chocan con los de otra persona van a «Cambios recuperados» (Menú → Abrir), nunca al mapa libre. */
+let aperturaN = 0, abriendo = null, libreListo = false;
+const vistas = {};   // dónde se estaba mirando en cada mapa, para volver al mismo sitio
+function huella(d) { return JSON.stringify([d.features, d.capas, d.nombre, d.tipo, d.fecha, d.notas, d.base, d.permiso, d.descargaSugerida]); }
+async function dejarActual() {
+  let n;
+  do {
+    n = edicionesN;
+    clearTimeout(autoPubT);
+    vistas[claveDeshacer()] = { c: map.getCenter(), z: map.getZoom() };
+    if (!ME) return;
+    if (!op.id) { await guardarLibre(); continue; }
+    if (!isDirty) continue;
+    readForm();
+    if (!puedeEditar() || !op.nombre) { await guardarCambiosLocales(); continue; }   // se recuperan al volver a abrirla
+    const id = op.id, data = Object.assign({}, op, { features: toGeoJSON(), capas: (op.capas || []).map(c => Object.assign({}, c)), vista: { c: map.getCenter(), z: map.getZoom() } });
+    await DB.set('op:' + id, data);
+    if (await enqueue({ tipo: 'guardar', opId: id, data })) await borrarCambiosLocales(id);
+    if (n === edicionesN) setDirty(false);
+  } while (n !== edicionesN);   // si justo entonces se ha dibujado algo más, se guarda otra vez
+}
+// La publicación ha terminado cuando ya se estaba en otro mapa: se actualiza la copia de SU operación y su envío pendiente
+async function publicadaTrasSalir(r, data, enviado) {
+  data.id = r.id; data.version = r.version; data.modificadoPor = ME ? ME.nombre : data.modificadoPor;
+  const q = guardadoPendiente(r.id);
+  if (q && huella(q.data) !== enviado) q.data.version = r.version;   // se siguió editando antes de salir: esos cambios van detrás
+  else if (q) outbox = outbox.filter(x => x !== q);
+  if (q) await saveOutbox();
+  await DB.set('op:' + r.id, q && outbox.includes(q) ? q.data : data);
+  if (op.id === r.id) { op.version = r.version; op.modificadoPor = data.modificadoPor; applyPermissions(); }   // se ha vuelto a ella
+}
+/* Al abrir una operación se enseña al momento la copia del móvil, y la sincronización que se lanza a la vez la recarga si en
+   el servidor hay una versión más nueva. (Si hay cambios sin publicar se espera al servidor, para comparar con la buena.) */
+async function cargarOpDatos(id, delServidor) {
   const pend = guardadoPendiente(id);
   if (pend) return { d: JSON.parse(JSON.stringify(pend.data)), local: true };
-  if (arranqueRapido) {
-    arranqueRapido = false;
+  if (!delServidor) {
     const d = ME && !(await DB.get(cambiosKey(id))) ? await DB.get('op:' + id) : null;
     if (d) return { d: JSON.parse(JSON.stringify(d)), local: true, rapido: true };
   }
@@ -105,27 +146,39 @@ async function cargarOpDatos(id) {
     return { d: JSON.parse(JSON.stringify(d)), local: true };
   }
 }
-function abrir(id, silent) {
-  const go = () => cargarOpDatos(id).then(async ({ d, local, rapido }) => {
+/* Devuelve true si se ha abierto, false si no se ha podido, y nada si entre tanto se ha elegido otro mapa. */
+async function abrir(id, silent, delServidor) {
+  if (silent && abriendo) return;   // se está abriendo otra: una recarga en segundo plano no la interrumpe
+  const tk = ++aperturaN, vale = () => tk === aperturaN;
+  if (!silent) abriendo = id;
+  const aviso1 = silent ? 0 : setTimeout(() => { if (vale()) toast('Abriendo la operación…', 15000); }, 500);
+  try {
+    const { d, local, rapido } = await cargarOpDatos(id, silent || delServidor);
     const opId = d.id || id;
     // ¿Quedaron cambios sin publicar de esta operación (la app se cerró antes de publicarlos)?
     let copia = ME ? await DB.get(cambiosKey(opId)) : null, aviso = '';
-    if (copia && (copia.version || 0) !== (d.version || 0)) {
-      // Mientras tanto se publicó otra versión: no se mezclan; se copian al mapa libre
-      if (await anexarALibre((copia.features || {}).features || [], copia.capas || [])) {
+    if (!vale()) return;
+    if (copia && !(silent && opId === op.id) && (copia.version || 0) !== (d.version || 0)) {
+      // Mientras tanto se publicó otra versión: no se mezclan; se guardan aparte
+      if (await guardarRescate(opId, copia.nombre, (copia.features || {}).features || [], copia.capas || [], 'se publicó una versión más nueva')) {
         await DB.del(cambiosKey(opId));
-        aviso = 'Tenías cambios sin publicar, pero se ha publicado una versión más nueva. Tus cambios están copiados en tu mapa libre.';
+        aviso = 'Tenías cambios sin publicar, pero se ha publicado una versión más nueva. Los tienes en Abrir → Cambios recuperados.';
       }
       copia = null;
     }
+    if (opId !== op.id) await dejarActual();
+    else if (silent && (isDirty || pending)) return;   // se ha empezado a editar mientras llegaba: no se pisa
+    if (!vale()) return;
     const feats = copia ? ((copia.features || {}).features || []) : ((d.features && d.features.features) || []);
     delete d.features; delete d.vista_;
     const vista = d.vista; delete d.vista;
+    const otra = opId !== op.id;
+    if (otra) limpiarMapa();
+    else { drawn.clearLayers(); propGroup.clearLayers(); borrGroup.clearLayers(); propSig = ''; propIdsVistos = null; }
     if (pending) pending = null;
-    drawn.clearLayers(); propGroup.clearLayers(); borrGroup.clearLayers(); propSig = ''; propIdsVistos = null;
-    if (d.id !== op.id && opId !== op.id) { renderPosiciones([]); estadoPub(''); }
     if (!silent) map.closePopup();
     op = Object.assign(nuevaOp(), d, { id: opId });
+    libreListo = false;
     if (copia) {
       ['nombre', 'tipo', 'fecha', 'notas', 'base', 'permiso'].forEach(k => { if (copia[k] !== undefined) op[k] = copia[k]; });
       op.capas = (copia.capas || []).map(c => Object.assign({}, c));
@@ -136,24 +189,118 @@ function abrir(id, silent) {
     addFeatures(feats, drawn, 'main');
     reiniciarDeshacer();
     setDirty(!!copia); applyPermissions(); renderList(); loadCapas(); cargarBase(); cargarBorrador();
-    lsSet('gis_ultima', op.id);
+    lsSet('gis_ultima', op.id); marcarAbierta(op.id, op.nombre);
     if (!silent) {
-      if (drawn.getLayers().length) map.fitBounds(drawn.getBounds(), { padding: [40, 40], maxZoom: 16 });
+      const v = otra && vistas[op.id];
+      if (v) map.setView(v.c, v.z, { animate: false });
+      else if (drawn.getLayers().length) map.fitBounds(drawn.getBounds(), { padding: [40, 40], maxZoom: 16 });
       else if (vista) map.setView(vista.c, vista.z);
     }
     if (aviso) toast(aviso, 8000);
     else if (rapido) toast('Operación abierta: ' + (op.nombre || ''), 2000);
     else if (!silent) toast(local && !guardadoPendiente(op.id) ? `Sin conexión: versión guardada en el móvil (v${op.version})` : 'Operación abierta: ' + (op.nombre || ''), local ? 4000 : 2500);
     if (!latido() || rapido) doSync();   // con la copia del móvil se comprueba ya si hay versión nueva; además, al entrar en una operación tu posición se envía ya, en la misma sincronización
-  }).catch(err => toast('No se pudo abrir: ' + err.message, 5000));
-  if (isDirty && !silent) { confirmBox('Hay cambios sin guardar. ¿Abrir igualmente?', 'Abrir', () => descartarCambios().then(go)); return Promise.resolve(); }
-  return go();
+    return true;
+  } catch (err) {
+    if (!vale()) return;
+    toast('No se pudo abrir: ' + err.message, 5000);
+    return false;
+  } finally {
+    clearTimeout(aviso1);
+    if (vale()) abriendo = null;
+  }
 }
-window.abrirOp = id => { abrir(id); if (window.innerWidth < 700) $('panel').hidden = true; };
+// Quita del mapa TODO lo del mapa anterior: dibujos, solicitudes, borradores, capa permanente, capas importadas y personal
+function limpiarMapa() {
+  [drawn, propGroup, borrGroup, baseGroup].forEach(g => g.clearLayers());
+  Object.keys(capaLayers).forEach(k => { map.removeLayer(capaLayers[k]); delete capaLayers[k]; });
+  map.closePopup(); propSig = ''; propIdsVistos = null; pending = null; pendingPos = null;
+  finZonaSel(); if (zonaRect) { map.removeLayer(zonaRect); zonaRect = null; }
+  posGroup.clearLayers(); posData = [];
+  estadoPub('');
+}
+// Una operación nueva que todavía no existe en el servidor no se puede dejar a medias: se pregunta
+function salirDeActual(okTxt, go) {
+  if (op._nueva && isDirty) confirmBox('La operación nueva no está guardada y se perderá.', okTxt, () => { setDirty(false); go(); });
+  else go();
+}
+window.abrirOp = id => {
+  if (window.innerWidth < 700) $('panel').hidden = true;
+  porEntrar = '';
+  if (id === op.id && !abriendo) { toast('Ya estás en esta operación'); return; }
+  salirDeActual('Descartarla y abrir la otra', () => abrir(id));
+};
+/* Operaciones abiertas en este móvil: se cambia de una a otra tocando el nombre de la barra superior */
+const abiertasKey = () => 'gis_abiertas:' + (ME ? ME.usuario : '');
+function abiertas() { try { return JSON.parse(lsGet(abiertasKey())) || []; } catch (e) { return []; } }
+function marcarAbierta(id, nombre) {
+  const l = abiertas(), x = l.find(o => o.id === id);
+  if (x) x.nombre = nombre; else l.push({ id, nombre });
+  lsSet(abiertasKey(), JSON.stringify(l.slice(-12)));
+}
+function quitarAbierta(id) { lsSet(abiertasKey(), JSON.stringify(abiertas().filter(o => o.id !== id))); }
+window.cerrarOp = id => {
+  const go = () => { quitarAbierta(id); if ($('listaMapas')) elegirMapa(); };
+  if (op.id !== id) { go(); return; }
+  irAlLibre().then(go);
+};
+window.elegirMapa = () => {
+  if (!ME) return;
+  const fila = (id, nombre, sub, tags, cerrar) => `<div class="row"><div class="t" onclick="closeModal();${id ? `abrirOp('${esc(id)}')` : 'irLibre()'}"><div>${id ? '📋' : '🗺'} ${esc(nombre)}${tags}</div>${sub ? `<small>${sub}</small>` : ''}</div>
+    ${cerrar ? `<button class="btn sec sm" title="Quitar de la lista (no se borra)" onclick="cerrarOp('${esc(id)}')">✕</button>` : ''}</div>`;
+  const aqui = '<span class="tag g">en pantalla</span>';
+  modal(`<div id="listaMapas"></div><h3>Cambiar de mapa</h3>
+    ${fila('', 'Mapa libre', 'Solo tuyo, sin nada de las operaciones', !op.id && !op._nueva ? aqui : '')}
+    ${abiertas().map(o => fila(o.id, o.nombre || '(sin nombre)', guardadoPendiente(o.id) ? '⏳ cambios pendientes de publicar' : '',
+      (o.id === op.id ? aqui : '') + (o.id === ACTIVA ? '<span class="tag g">activa</span>' : ''), true)).join('')}
+    <button class="btn" onclick="closeModal();openPanel('tAbrir')">Abrir otra operación…</button><button class="btn sec" onclick="closeModal()">Cerrar</button>`);
+};
+$('opTitle').onclick = () => elegirMapa();
+
+/* ---- Cambios recuperados: lo que no se pudo publicar, aparte del mapa libre y de las operaciones ---- */
+const rescateKey = () => 'rescate:' + (ME ? ME.usuario : '');
+async function guardarRescate(opId, nombre, features, capas, motivo) {
+  if (!(features || []).length && !(capas || []).length) return true;
+  const l = (await DB.get(rescateKey())) || [];
+  l.push({ rid: Date.now() + '_' + Math.random().toString(36).slice(2, 7), opId, nombre: nombre || (abiertas().find(o => o.id === opId) || {}).nombre || 'Operación', fecha: Date.now(), motivo, features, capas: capas || [] });
+  return DB.set(rescateKey(), l);
+}
+async function quitarRescate(rid) { await DB.set(rescateKey(), ((await DB.get(rescateKey())) || []).filter(x => x.rid !== rid)); listarOps(); }
+async function htmlRescates() {
+  const l = (await DB.get(rescateKey())) || [];
+  if (!l.length) return '';
+  return '<h4>Cambios recuperados</h4><p class="muted">No se pudieron publicar porque otra persona publicó antes o el servidor los rechazó.</p>' + l.map(x =>
+    `<div class="row"><div class="t"><div>${esc(x.nombre)}</div><small>${hace(x.fecha)} · ${x.features.length} elementos${x.capas.length ? ` · ${x.capas.length} capas` : ''} · ${esc(x.motivo || '')}</small>
+      <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px"><button class="btn sm" onclick="usarRescate('${x.rid}')">Añadir a la operación</button><button class="btn sec sm" onclick="rescateALibre('${x.rid}')">Pasar al mapa libre</button><button class="btn sec sm" onclick="borrarRescate('${x.rid}')">🗑</button></div></div></div>`).join('');
+}
+const buscarRescate = async rid => ((await DB.get(rescateKey())) || []).find(x => x.rid === rid);
+window.usarRescate = async rid => {
+  const x = await buscarRescate(rid); if (!x) return;
+  if (op.id !== x.opId && !(await abrir(x.opId))) return;
+  // La copia lleva la operación entera: solo se añade lo que no está ya igual en el mapa
+  const clave = f => { const p = Object.assign({}, f.properties); Object.keys(p).forEach(k => { if (k[0] === '_') delete p[k]; }); return JSON.stringify([f.geometry, Object.keys(p).sort().map(k => [k, p[k]])]); };
+  const ya = new Set(toGeoJSON().features.map(clave)), nuevos = x.features.filter(f => !ya.has(clave(f)));
+  const capas = x.capas.filter(c => !(op.capas || []).some(y => y.id === c.id));
+  if (puedeEditar()) {
+    addFeatures(nuevos, drawn, 'main');
+    if (capas.length) { op.capas = (op.capas || []).concat(capas.map(c => Object.assign({}, c))); loadCapas(); }
+    if (nuevos.length || capas.length) setDirty(true);
+  } else if (nuevos.length) { addFeatures(nuevos, borrGroup, 'borr'); guardarBorrador(); }
+  renderList(); await quitarRescate(rid);
+  toast(nuevos.length || capas.length ? `Añadidos ${nuevos.length} elementos${puedeEditar() ? '' : ' a tus dibujos sin publicar'}. Si cambiaste alguno que ya existía, verás los dos: borra el que sobre.` : 'La operación ya tenía todos esos elementos', 7000);
+};
+window.rescateALibre = async rid => {
+  const x = await buscarRescate(rid); if (!x) return;
+  await guardarLibre();
+  if (await anexarALibre(x.features, x.capas)) { await quitarRescate(rid); toast('Copiado a tu mapa libre'); }
+};
+window.borrarRescate = rid => confirmBox('¿Borrar estos cambios recuperados? No se pueden volver a recuperar.', 'Borrar', () => quitarRescate(rid));
+
 function libreKey() { return 'libre:' + (ME ? ME.usuario : ''); }
 function guardarLibre() {
-  if (op.id || op._nueva || !ME) return;
-  DB.set(libreKey(), { nombre: op.nombre, tipo: op.tipo, fecha: op.fecha, notas: op.notas, permiso: op.permiso, base: op.base,
+  clearTimeout(setDirty._t);
+  if (op.id || op._nueva || !ME || !libreListo) return Promise.resolve(false);
+  return DB.set(libreKey(), { nombre: op.nombre, tipo: op.tipo, fecha: op.fecha, notas: op.notas, permiso: op.permiso, base: op.base,
     features: toGeoJSON(), capas: (op.capas || []).map(c => Object.assign({}, c)) });
 }
 async function anexarALibre(features, capas) {
@@ -167,11 +314,11 @@ async function anexarALibre(features, capas) {
   return ok;
 }
 async function irALibre() {
-  clearTimeout(autoPubT); estadoPub('');
-  drawn.clearLayers(); propGroup.clearLayers(); borrGroup.clearLayers(); baseGroup.clearLayers(); map.closePopup(); propSig = ''; propIdsVistos = null; pending = null;
-  Object.values(capaLayers).forEach(g => map.removeLayer(g));
+  const tk = ++aperturaN; abriendo = null;
+  clearTimeout(autoPubT); clearTimeout(setDirty._t);
+  libreListo = false;
+  limpiarMapa();
   op = nuevaOp();
-  renderPosiciones([]);
   let d = await DB.get(libreKey());
   const viejo = ME && lsGet('gis_libre_' + ME.usuario);   // migración desde la v2
   if (!d && viejo) {
@@ -181,52 +328,63 @@ async function irALibre() {
       await DB.set(libreKey(), d); lsDel('gis_libre_' + ME.usuario);
     } catch (e) { d = null; }
   }
-  if (op.id) return;   // se abrió una operación mientras se cargaba
+  if (tk !== aperturaN) return;   // se eligió otro mapa mientras se cargaba
   if (d) {
     ['nombre', 'tipo', 'fecha', 'notas', 'permiso', 'base'].forEach(k => { if (d[k] !== undefined && d[k] !== null) op[k] = d[k]; });
     op.capas = (d.capas || []).map(c => Object.assign({}, c));
     addFeatures((d.features && d.features.features) || [], drawn, 'main');
   }
+  libreListo = true;
   reiniciarDeshacer();
   lsSet('gis_ultima', '');
   writeForm(); isDirty = false; $('dirty').hidden = true;
-  applyPermissions(); renderList(); loadCapas(); cargarBase();
+  applyPermissions(); renderList(); loadCapas();
+  const v = vistas.libre; if (v) map.setView(v.c, v.z, { animate: false });
+  if (outbox.length) doSync();   // lo que quedara sin publicar de la operación que se acaba de dejar
+}
+async function irAlLibre() {   // desde otro mapa: primero se pone a salvo lo que hubiera sin publicar
+  const tk = ++aperturaN; abriendo = null;
+  await dejarActual();
+  if (tk === aperturaN) await irALibre();
 }
 function nueva() {
-  const go = () => { irALibre(); toast('Mapa libre'); };
-  isDirty ? confirmBox('Hay cambios sin guardar en la operación. ¿Ir al mapa libre igualmente?', 'Descartar cambios', () => descartarCambios().then(go)) : go();
+  porEntrar = '';
+  salirDeActual('Descartarla e ir al mapa libre', () => irAlLibre().then(() => toast('Mapa libre')));
 }
 window.irLibre = () => { nueva(); if (window.innerWidth < 700) $('panel').hidden = true; };
 function crearNuevaOperacion() {
   if (!esAdmin()) { toast('Solo un administrador puede crear operaciones'); return; }
-  const go = () => {
-    drawn.clearLayers(); propGroup.clearLayers(); borrGroup.clearLayers(); baseGroup.clearLayers();
-    map.closePopup(); propSig = ''; propIdsVistos = null; pending = null;
+  const go = async () => {
+    const tk = ++aperturaN; abriendo = null;
+    await dejarActual();
+    if (tk !== aperturaN) return;
+    limpiarMapa(); libreListo = false;
     op = nuevaOp(); op._nueva = true;   // borrador de operación nueva: NO toca el mapa libre
     reiniciarDeshacer();
-    renderPosiciones([]);
     isDirty = false; $('dirty').hidden = true;
     writeForm(); applyPermissions(); renderList(); loadCapas();
+    if (outbox.length) doSync();
     openPanel('tOp'); setTimeout(() => $('opNombre').focus(), 60);
     toast('Operación nueva: ponle nombre, dibuja o importa, y pulsa «Guardar como operación»', 6000);
   };
-  isDirty ? confirmBox('Hay cambios sin guardar. ¿Crear una operación nueva igualmente?', 'Crear nueva', () => descartarCambios().then(go)) : go();
+  salirDeActual('Descartarla y crear otra', go);
 }
 window.nuevaOperacion = () => { crearNuevaOperacion(); if (window.innerWidth < 700) $('panel').hidden = false; };
 function vaciarLibre() {
   confirmBox('¿Borrar todo lo dibujado y las capas del mapa libre?', 'Vaciar', () => {
+    libreListo = false; clearTimeout(setDirty._t);
     DB.del(libreKey()).then(() => { irALibre(); toast('Mapa libre vacío'); });
   });
 }
 window.borrarOp = (id, nombre) => {
   confirmBox(`¿Mandar «${nombre}» a la papelera de Drive?`, 'Mandar a la papelera', () => {
-    api('eliminarOperacion', id).then(() => { toast('Enviada a la papelera'); if (op.id === id) { op.id = null; setDirty(true); } if (ACTIVA === id) ACTIVA = ''; listarOps(); cargarBase(); refreshTitle(); })
+    api('eliminarOperacion', id).then(() => { toast('Enviada a la papelera'); quitarAbierta(id); if (op.id === id) { descartarCambios(); irALibre(); } if (ACTIVA === id) ACTIVA = ''; listarOps(); cargarBase(); refreshTitle(); })
       .catch(err => toast('Error: ' + err.message, 5000));
   });
 };
 function listarOps() {
   let libre = (esAdmin() ? `<button class="btn" style="width:100%;margin:0 0 10px" onclick="nuevaOperacion()">➕ Nueva operación</button>` : '')
-    + `<div class="row"><div class="t" onclick="irLibre()"><div>🗺 Mapa libre${!op.id && !op._nueva ? '<span class="tag g">abierto</span>' : ''}</div><small>Trabajo interno, sin operación · solo en este dispositivo</small></div></div><h4>Operaciones</h4>`;
+    + `<div class="row"><div class="t" onclick="irLibre()"><div>🗺 Mapa libre${!op.id && !op._nueva ? '<span class="tag g">abierto</span>' : ''}</div><small>Trabajo interno, sin operación · solo en este dispositivo</small></div></div>`;
   api('listarOperaciones').then(list => { DB.set('oplist', list); return list; }).catch(async err => {
     if (!err.offline) throw err;
     const list = ((await DB.get('oplist')) || []);
@@ -234,10 +392,11 @@ function listarOps() {
     for (const o of list) if (await DB.get('op:' + o.id)) res.push(o);
     res._offline = true;
     return res;
-  }).then(list => {
+  }).then(async list => {
+    libre += (await htmlRescates()) + '<h4>Operaciones</h4>';
     if (list._offline) libre += '<p class="muted">Sin conexión: solo se muestran las operaciones guardadas en este móvil.</p>';
     if (!list.length) { $('opList').innerHTML = libre + '<p class="muted">No hay operaciones guardadas todavía.</p>'; return; }
-    $('opList').innerHTML = libre + list.map(o => `<div class="row"><div class="t" onclick="abrirOp('${o.id}')"><div>${esc(o.nombre)}${o.id === ACTIVA ? '<span class="tag g">activa</span>' : ''}${o.base ? '<span class="tag">permanente</span>' : ''}</div>
+    $('opList').innerHTML = libre + list.map(o => `<div class="row"><div class="t" onclick="abrirOp('${o.id}')"><div>${esc(o.nombre)}${o.id === op.id ? '<span class="tag g">en pantalla</span>' : ''}${o.id === ACTIVA ? '<span class="tag g">activa</span>' : ''}${o.base ? '<span class="tag">permanente</span>' : ''}</div>
       <small>${esc(o.tipo)}${o.fecha ? ' · ' + esc(o.fecha) : ''} · ${o.n} elementos</small></div>
       ${esAdmin() ? `<button class="btn sec sm" onclick="borrarOp('${o.id}', ${esc(JSON.stringify(o.nombre))})">🗑</button>` : ''}</div>`).join('');
   }).catch(err => { $('opList').textContent = 'Error: ' + err.message; });
@@ -245,10 +404,12 @@ function listarOps() {
 function cargarBase() {
   // En modo libre (sin operación) no se muestran los dibujos de ninguna operación: el mapa queda limpio.
   if (!op.id) { baseGroup.clearLayers(); return; }
-  const pintar = feats => { baseGroup.clearLayers(); addFeatures((feats || []).filter(f => (f.properties || {}).origen !== op.nombre), baseGroup, 'base'); };
+  const id = op.id;
+  const pintar = feats => { if (op.id !== id) return; baseGroup.clearLayers();   // si ya se está en otro mapa, no se pinta
+    addFeatures((feats || []).filter(f => (f.properties || {}).origen !== op.nombre), baseGroup, 'base'); };
   // Copia por operación para verla sin conexión (la del servidor depende de la operación abierta)
-  const clave = 'base:' + op.id;
-  api('cargarCapaBase', op.id).then(txt => { const f = JSON.parse(txt); pintar(f); DB.set(clave, f); DB.set('base', f); })
+  const clave = 'base:' + id;
+  api('cargarCapaBase', id).then(txt => { const f = JSON.parse(txt); pintar(f); DB.set(clave, f); DB.set('base', f); })
     .catch(async err => { if (err.offline) pintar((await DB.get(clave)) || (await DB.get('base'))); });
 }
 

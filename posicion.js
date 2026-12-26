@@ -28,7 +28,7 @@ map.on('moveend overlayadd', drawGrid);
 /* ===================== Coordenadas en pantalla e ir a coordenada ===================== */
 let lastCoord = '';
 function showCoords(ll, label) { const c = coordRows(ll); lastCoord = c.mgrs; const cas = window.gisReja ? gisReja.texto(ll) : '';
-  $('coords').innerHTML = `<b>${label}</b>${cas ? ' ▦ <b>' + esc(cas) + '</b> ·' : ''} MGRS ${c.mgrs}<br>UTM ${c.utm} · ${c.gd}<span id="cAlt"></span>`; altCoords(ll); }
+  $('coords').innerHTML = `<b>${label}</b>${cas ? ' ' + icono('grid') + ' <b>' + esc(cas) + '</b> ·' : ''} MGRS ${c.mgrs}<span id="cAlt"></span><br><span class="c2">UTM ${c.utm} · ${c.gd}</span>`; altCoords(ll); }
 // Altitud del centro/cursor: se pide al dejar de mover el mapa (con el detalle acorde al zoom para no gastar datos)
 let altT = null, altSeq = 0;
 function altCoords(ll) {
@@ -36,7 +36,7 @@ function altCoords(ll) {
   altT = setTimeout(() => {
     if (!window.gisElev) return;
     const s = ++altSeq, z = Math.max(11, Math.min(15, Math.round(map.getZoom()) + 2));
-    gisElev.altitud(ll, z).then(a => { const el = $('cAlt'); if (s === altSeq && el && a != null) el.textContent = ` · ⛰ ${a} m`; });
+    gisElev.altitud(ll, z).then(a => { const el = $('cAlt'); if (s === altSeq && el && a != null) el.innerHTML = ` · ${icono('perfil')} ${a} m`; });
   }, 400);
 }
 map.on('move', () => showCoords(map.getCenter(), 'Centro'));
@@ -46,6 +46,17 @@ $('coords').onclick = () => {
   if (navigator.clipboard) navigator.clipboard.writeText(lastCoord).then(() => toast('Copiado: ' + lastCoord), () => toast(lastCoord, 4000));
   else toast(lastCoord, 4000);
 };
+// La cruz del centro y el cuadro de coordenadas se esconden mientras una ficha abierta queda justo encima
+function cruzYFicha() {
+  const f = map._popup && map._popup.isOpen() && map._popup.getElement();
+  ['cross', 'coords'].forEach(id => {
+    let tapa = false;
+    if (f) { const a = f.getBoundingClientRect(), b = $(id).getBoundingClientRect(); tapa = a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top; }
+    $(id).classList.toggle('tapada', tapa);
+  });
+}
+map.on('popupopen move moveend', cruzYFicha);
+map.on('popupclose', () => ['cross', 'coords'].forEach(id => $(id).classList.remove('tapada')));
 let gotoMarker = null;
 $('btnGoto').onclick = () => {
   const hayRejas = window.gisReja && (() => { let n = 0; [drawn, borrGroup, propGroup, baseGroup].forEach(g => g.eachLayer(l => { if (gisReja.esReja(l)) n++; })); return n; })();
@@ -59,7 +70,7 @@ $('btnGoto').onclick = () => {
     closeModal();
     const ll = L.latLng(r.lat, r.lon);
     if (gotoMarker) map.removeLayer(gotoMarker);
-    const add = '<br>' + irAHtml(ll) + (puedeEditar() || puedeProponer() ? '<button class="btn" onclick="ptoAqui()">Añadir punto aquí</button>' : '');
+    const add = '<div class="acc">' + irAHtml(ll) + (puedeEditar() || puedeProponer() ? `<button class="btn" onclick="ptoAqui()">${icono('pin')}Añadir punto aquí</button>` : '') + '</div>';
     gotoMarker = L.circleMarker(ll, { radius: 9, color: '#e11d48', weight: 3, fillOpacity: .2, pmIgnore: true }).addTo(map)
       .bindPopup(`<div class="pop"><b>Coordenada buscada</b><span class="mono">${coordRows(ll).mgrs}</span>${add}</div>`);
     map.setView(ll, Math.max(map.getZoom(), 15));
@@ -140,6 +151,15 @@ function enviarSiToca(ll, acc, t, forzar) {
     doSync();
   }
 }
+// Los botones del mapa bajan lo que ocupa la barra «Compartiendo ubicación», para que no la tapen; y al abrir una ficha
+// el mapa se mueve lo justo para que no quede debajo de esos botones ni de las coordenadas
+function margenesMapa() {
+  const alto = $('shareBar').offsetHeight;
+  document.documentElement.style.setProperty('--sb', alto + 'px');
+  L.Popup.mergeOptions({ autoPanPaddingTopLeft: [54, map.getSize().y < 480 ? 5 : 62 + alto], autoPanPaddingBottomRight: map.getSize().y < 480 ? [62, 5] : [5, 72] });
+}
+margenesMapa(); map.on('resize', margenesMapa);
+if (window.ResizeObserver) new ResizeObserver(margenesMapa).observe($('shareBar'));
 let gpsError = false;
 function actualizarShareBar() {
   const bar = $('shareBar');
@@ -149,15 +169,15 @@ function actualizarShareBar() {
   bar.classList.toggle('err', false);
   bar.classList.toggle('pausa', !op.id);
   const gps = myFix ? ` · GPS ±${Math.round(myFix.acc)} m` : ' · buscando GPS…';
-  bar.textContent = op.id ? `📡 Compartiendo ubicación en «${op.nombre || 'la operación'}»${gps}`
-    : `⏸ Ubicación en pausa (solo se comparte en una operación)${gps}`;
+  bar.innerHTML = op.id ? `${icono('antena')}Compartiendo ubicación en «${esc(op.nombre || 'la operación')}»${gps}`
+    : `${icono('pausa')}Ubicación en pausa (solo se comparte en una operación)${gps}`;
 }
 function onFixErr(e) {
   if (e && e.code === 3) return;   // tiempo agotado: el GPS sigue intentándolo solo
   if (ME && ME.ubicacion) {
     gpsError = true; $('shareBar').classList.add('err');
-    $('shareBar').textContent = e && e.code === 1 ? '⚠ Sin permiso de ubicación: actívalo para esta app en los ajustes del móvil'
-      : '⚠ No se puede obtener tu ubicación (' + (e && e.message || 'GPS sin señal') + ')';
+    $('shareBar').innerHTML = icono('aviso') + esc(e && e.code === 1 ? 'Sin permiso de ubicación: actívalo para esta app en los ajustes del móvil'
+      : 'No se puede obtener tu ubicación (' + (e && e.message || 'GPS sin señal') + ')');
   }
   if (centrarAlFix) { toast('Ubicación no disponible: ' + (e && e.message || ''), 5000); centrarAlFix = false; }
 }
@@ -284,7 +304,7 @@ function renderPosiciones(list, ahora) {
     const col = COLOR_EMPLEO[empleoDe(p.nombre).grupo];
     const m = L.marker([p.lat, p.lon], { pmIgnore: true, icon: L.divIcon({ className: '', html: `<div class="per${viejo ? ' viejo' : ''}" style="background:${col}"><span>${esc(iniciales(p.nombre))}</span></div>`, iconSize: [30, 30], iconAnchor: [15, 30] }) });
     m.on('click', () => L.popup().setLatLng(m.getLatLng()).setContent(`<div class="pop"><b>${esc(p.nombre)}</b><table><tr><td>Unidad</td><td>${esc(p.unidad)}</td></tr>
-      <tr><td>Actualizado</td><td>${hace(p.t, posAhora)}</td></tr><tr><td>Precisión</td><td>±${p.acc} m</td></tr>${coordTable(m.getLatLng())}</table>${irAHtml(m.getLatLng())}</div>`).openOn(map));
+      <tr><td>Actualizado</td><td>${hace(p.t, posAhora)}</td></tr><tr><td>Precisión</td><td>±${p.acc} m</td></tr>${coordTable(m.getLatLng())}</table><div class="acc">${irAHtml(m.getLatLng())}</div></div>`).openOn(map));
     posGroup.addLayer(m);
   });
   if (!$('tPer').hidden) renderPersonal();
@@ -294,12 +314,12 @@ function renderPersonal() {
   if (!posData.length) { $('perList').innerHTML = '<p class="muted">No hay nadie marcado para compartir ubicación.</p>'; return; }
   const pers = posFiltro.modo === 'pers';
   const n = posData.filter(p => posVisible(p)).length;
-  $('perList').innerHTML = `<p class="muted">En el mapa: ${n} de ${posData.length}${pers ? ' · activa o desactiva a cada persona' : ''}</p>` + posData.map((p, i) => {
+  $('perList').innerHTML = `<p class="muted">En el mapa: ${n} de ${posData.length}${pers ? ' · activa o desactiva a cada persona' : ''}</p><div class="grupo">` + posData.map((p, i) => {
     const viejo = !p.t || posAhora - p.t > 10 * 60000, vis = posVisible(p);
-    return `<div class="row"><span class="sw" style="background:${COLOR_EMPLEO[empleoDe(p.nombre).grupo]};border-radius:50%;${viejo ? 'opacity:.4' : ''}"></span>
-      <div class="t" onclick="verPersona(${i})"><div>${esc(p.nombre)}${p.rol === 'mando' || p.rol === 'admin' ? ' <span class="tag">mando</span>' : ''}</div><small>${esc(p.unidad)} · ${hace(p.t, posAhora)}${p.acc ? ' · ±' + p.acc + ' m' : ''}</small></div>
+    return `<div class="row"><span class="ava" style="background:${COLOR_EMPLEO[empleoDe(p.nombre).grupo]};${viejo ? 'opacity:.5' : ''}" aria-hidden="true">${esc(iniciales(p.nombre))}</span>
+      <div class="t" onclick="verPersona(${i})"><div>${esc(p.nombre)}${p.rol === 'mando' || p.rol === 'admin' ? ' <span class="tag n">mando</span>' : ''}</div><small>${esc(p.unidad)} · ${hace(p.t, posAhora)}${p.acc ? ' · ±' + p.acc + ' m' : ''}</small></div>
       <label class="sw-on" title="Ver en el mapa"><input type="checkbox" ${vis ? 'checked' : ''} ${pers ? '' : 'disabled'} onchange="togglePersona('${esc(p.usuario)}', this.checked)"><span></span></label></div>`;
-  }).join('');
+  }).join('') + '</div>';
 }
 window.verPersona = i => {
   const p = posData[i]; if (!p || p.lat == null) { toast('Sin ubicación todavía'); return; }

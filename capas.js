@@ -26,11 +26,11 @@ function popupCapa(f, capa, at, l) {
   const ll = l.getLatLng ? l.getLatLng() : at;
   const desc = (p.descripcion || '').slice(0, 600);
   const esLinea = l.getLatLngs && !(l instanceof L.Polygon);
-  const cp = (l.getLatLng ? irAHtml(ll) : '') + (esLinea ? `<button class="btn" style="background:#7c2d12" onclick="perfilDe(${L.stamp(l)}, '${capa.id}')">⛰ Perfil</button>` : '') +
-    `<button class="btn" style="background:#065f46" onclick="exportarElemento(${L.stamp(l)}, '${capa.id}')">📤 Exportar</button>` + (puedeEditar() || puedeProponer() ? `<button class="btn sec" onclick="copiarDeCapa('${capa.id}', ${L.stamp(l)})">Copiar a mis dibujos</button>` : '');
+  const cp = (l.getLatLng ? irAHtml(ll) : '') + (esLinea ? `<button class="btn" onclick="perfilDe(${L.stamp(l)}, '${capa.id}')">${icono('perfil')}Perfil</button>` : '') +
+    `<button class="btn" onclick="exportarElemento(${L.stamp(l)}, '${capa.id}')">${icono('export')}Exportar</button>` + (puedeEditar() || puedeProponer() ? `<button class="btn sec" onclick="copiarDeCapa('${capa.id}', ${L.stamp(l)})">${icono('copy')}Copiar a mis dibujos</button>` : '');
   L.popup({ maxWidth: 320 }).setLatLng(ll).setContent(`<div class="pop"><b>${esc(p.nombre || '(sin nombre)')}</b>
     <table><tr><td>Capa</td><td>${esc(capa.nombre)}${p.carpeta ? ' › ' + esc(p.carpeta) : ''}</td></tr>${coordTable(ll)}</table>
-    ${desc ? `<div class="desc">${esc(desc)}</div>` : ''}${cp}</div>`).openOn(map);
+    ${desc ? `<div class="desc">${esc(desc)}</div>` : ''}<div class="acc">${cp}</div></div>`).openOn(map);
 }
 window.copiarDeCapa = (capaId, stamp) => {
   const g = capaLayers[capaId]; const l = g && g.getLayer(stamp); if (!l) return;
@@ -74,12 +74,12 @@ function loadCapas() {
 function renderCapList() {
   const capas = op.capas || [];
   if (!capas.length) { $('capList').innerHTML = '<p class="muted">Esta operación no tiene capas importadas.</p>'; return; }
-  $('capList').innerHTML = capas.map((c, i) => {
+  $('capList').innerHTML = '<div class="grupo">' + capas.map((c, i) => {
     const n = capaCache[c.id] ? capaCache[c.id].features.length + ' elementos' : 'cargando…';
     return `<div class="row"><input type="checkbox" ${capaVis[c.id] !== false ? 'checked' : ''} onchange="verCapa('${c.id}', this.checked)">
       <span class="sw" style="background:${c.color}"></span><div class="t" onclick="zoomCapa('${c.id}')"><div>${esc(c.nombre)}</div><small>${n}${c.forzar ? ' · color único' : ''}</small></div>
-      ${esAdmin() || !op.id ? `<button class="btn sec sm" onclick="editCapa(${i})">✎</button>` : ''}</div>`;
-  }).join('');
+      ${esAdmin() || !op.id ? `<button class="btn sec sm" title="Cambiar la capa" onclick="editCapa(${i})">${icono('edit')}</button>` : ''}</div>`;
+  }).join('') + '</div>';
 }
 window.verCapa = (id, v) => { capaVis[id] = v; const g = capaLayers[id]; if (g) v ? g.addTo(map) : map.removeLayer(g); };
 window.zoomCapa = id => { const g = capaLayers[id]; if (g && g.getLayers().length) { if (window.innerWidth < 700) $('panel').hidden = true; map.fitBounds(g.getBounds(), { padding: [30, 30] }); } };

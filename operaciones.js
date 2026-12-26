@@ -363,15 +363,15 @@ window.elegirMapa = async () => {
   if (!ME) return;
   if (op._nueva) await guardarNueva();
   const nueva = esAdmin() ? await DB.get(nuevaKey()) : null;
-  const fila = (id, nombre, sub, tags, cerrar) => `<div class="row"><div class="t" onclick="closeModal();${id ? `abrirOp('${esc(id)}')` : 'irLibre()'}"><div>${id ? '📋' : '🗺'} ${esc(nombre)}${tags}</div>${sub ? `<small>${sub}</small>` : ''}</div>
-    ${cerrar ? `<button class="btn sec sm" title="Quitar de la lista (no se borra)" onclick="cerrarOp('${esc(id)}')">✕</button>` : ''}</div>`;
+  const fila = (id, nombre, sub, tags, cerrar) => `<div class="row"><div class="t ci" onclick="closeModal();${id ? `abrirOp('${esc(id)}')` : 'irLibre()'}"><div><span class="ri">${icono(id ? 'doc' : 'map')}</span>${esc(nombre)}${tags}</div>${sub ? `<small>${sub}</small>` : ''}</div>
+    ${cerrar ? `<button class="btn sec sm" title="Quitar de la lista (no se borra)" onclick="cerrarOp('${esc(id)}')">${icono('x')}</button>` : ''}</div>`;
   const aqui = '<span class="tag g">en pantalla</span>';
-  modal(`<div id="listaMapas"></div><h3>Cambiar de mapa</h3>
+  modal(`<div id="listaMapas"></div><h3>Cambiar de mapa</h3><div class="grupo">
     ${fila('', 'Mapa libre', 'Solo tuyo, sin nada de las operaciones', !op.id && !op._nueva ? aqui : '')}
-    ${nueva || op._nueva ? `<div class="row"><div class="t" onclick="closeModal();${op._nueva ? '' : 'abrirNueva()'}"><div>📝 ${esc((nueva || op).nombre || 'Operación nueva')}${op._nueva ? aqui : ''}</div><small>Nueva, sin publicar · guardada en este móvil</small></div>
-      <button class="btn sec sm" title="Borrarla" onclick="borrarNueva()">🗑</button></div>` : ''}
-    ${abiertas().map(o => fila(o.id, o.nombre || '(sin nombre)', guardadoPendiente(o.id) ? '⏳ cambios pendientes de publicar' : '',
-      (o.id === op.id ? aqui : '') + (o.id === ACTIVA ? '<span class="tag g">activa</span>' : ''), true)).join('')}
+    ${nueva || op._nueva ? `<div class="row"><div class="t ci" onclick="closeModal();${op._nueva ? '' : 'abrirNueva()'}"><div><span class="ri">${icono('edit')}</span>${esc((nueva || op).nombre || 'Operación nueva')}${op._nueva ? aqui : ''}</div><small>Nueva, sin publicar · guardada en este móvil</small></div>
+      <button class="btn sec sm" title="Borrarla" onclick="borrarNueva()">${icono('trash')}</button></div>` : ''}
+    ${abiertas().map(o => fila(o.id, o.nombre || '(sin nombre)', guardadoPendiente(o.id) ? icono('reloj') + ' cambios pendientes de publicar' : '',
+      (o.id === op.id ? aqui : '') + (o.id === ACTIVA ? '<span class="tag g">activa</span>' : ''), true)).join('')}</div>
     <button class="btn" onclick="closeModal();openPanel('tAbrir')">Abrir otra operación…</button><button class="btn sec" onclick="closeModal()">Cerrar</button>`);
 };
 $('opTitle').onclick = () => elegirMapa();
@@ -388,9 +388,9 @@ async function quitarRescate(rid) { await DB.set(rescateKey(), ((await DB.get(re
 async function htmlRescates() {
   const l = (await DB.get(rescateKey())) || [];
   if (!l.length) return '';
-  return '<h4>Cambios recuperados</h4><p class="muted">No se pudieron publicar porque otra persona publicó antes o el servidor los rechazó.</p>' + l.map(x =>
+  return '<h4>Cambios recuperados</h4><p class="muted">No se pudieron publicar porque otra persona publicó antes o el servidor los rechazó.</p><div class="grupo">' + l.map(x =>
     `<div class="row"><div class="t"><div>${esc(x.nombre)}</div><small>${hace(x.fecha)} · ${x.features.length} elementos${x.capas.length ? ` · ${x.capas.length} capas` : ''} · ${esc(x.motivo || '')}</small>
-      <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px"><button class="btn sm" onclick="usarRescate('${x.rid}')">Añadir a la operación</button><button class="btn sec sm" onclick="rescateALibre('${x.rid}')">Pasar al mapa libre</button><button class="btn sec sm" onclick="borrarRescate('${x.rid}')">🗑</button></div></div></div>`).join('');
+      <div class="mini"><button class="btn sm" onclick="usarRescate('${x.rid}')">Añadir a la operación</button><button class="btn sec sm" onclick="rescateALibre('${x.rid}')">Pasar al mapa libre</button><button class="btn sec sm roj" title="Borrarlos" onclick="borrarRescate('${x.rid}')">${icono('trash')}</button></div></div></div>`).join('') + '</div>';
 }
 const buscarRescate = async rid => ((await DB.get(rescateKey())) || []).find(x => x.rid === rid);
 window.usarRescate = async rid => {
@@ -509,8 +509,8 @@ window.borrarOp = (id, nombre) => {
   });
 };
 function listarOps() {
-  let libre = (esAdmin() ? `<button class="btn" style="width:100%;margin:0 0 10px" onclick="nuevaOperacion()">➕ Nueva operación</button>` : '')
-    + `<div class="row"><div class="t" onclick="irLibre()"><div>🗺 Mapa libre${!op.id && !op._nueva ? '<span class="tag g">abierto</span>' : ''}</div><small>Trabajo interno, sin operación · solo en este dispositivo</small></div></div>`;
+  let libre = (esAdmin() ? `<div class="btns"><button class="btn" onclick="nuevaOperacion()">${icono('plus')}Nueva operación</button></div>` : '')
+    + `<div class="grupo"><div class="row"><div class="t ci" onclick="irLibre()"><div><span class="ri">${icono('map')}</span>Mapa libre${!op.id && !op._nueva ? '<span class="tag g">abierto</span>' : ''}</div><small>Trabajo interno, sin operación · solo en este dispositivo</small></div></div>`;
   api('listarOperaciones').then(list => { DB.set('oplist', list); return list; }).catch(async err => {
     if (!err.offline) throw err;
     const list = ((await DB.get('oplist')) || []);
@@ -520,13 +520,13 @@ function listarOps() {
     return res;
   }).then(async list => {
     const nueva = esAdmin() && (op._nueva ? op : await DB.get(nuevaKey()));
-    if (nueva) libre += `<div class="row"><div class="t" onclick="${op._nueva ? '' : 'abrirNueva()'}"><div>📝 ${esc(nueva.nombre || 'Operación nueva')}${op._nueva ? '<span class="tag g">en pantalla</span>' : ''}</div><small>Nueva, sin publicar · guardada en este móvil</small></div><button class="btn sec sm" onclick="borrarNueva()">🗑</button></div>`;
-    libre += (await htmlRescates()) + '<h4>Operaciones</h4>';
+    if (nueva) libre += `<div class="row"><div class="t ci" onclick="${op._nueva ? '' : 'abrirNueva()'}"><div><span class="ri">${icono('edit')}</span>${esc(nueva.nombre || 'Operación nueva')}${op._nueva ? '<span class="tag g">en pantalla</span>' : ''}</div><small>Nueva, sin publicar · guardada en este móvil</small></div><button class="btn sec sm roj" title="Borrarla" onclick="borrarNueva()">${icono('trash')}</button></div>`;
+    libre += '</div>' + (await htmlRescates()) + '<h4>Operaciones</h4>';
     if (list._offline) libre += '<p class="muted">Sin conexión: solo se muestran las operaciones guardadas en este móvil.</p>';
     if (!list.length) { $('opList').innerHTML = libre + '<p class="muted">No hay operaciones guardadas todavía.</p>'; return; }
-    $('opList').innerHTML = libre + list.map(o => `<div class="row"><div class="t" onclick="abrirOp('${o.id}')"><div>${esc(o.nombre)}${o.id === op.id ? '<span class="tag g">en pantalla</span>' : ''}${o.id === ACTIVA ? '<span class="tag g">activa</span>' : ''}${o.base ? '<span class="tag">permanente</span>' : ''}</div>
+    $('opList').innerHTML = libre + '<div class="grupo">' + list.map(o => `<div class="row"><div class="t" onclick="abrirOp('${o.id}')"><div>${esc(o.nombre)}${o.id === op.id ? '<span class="tag g">en pantalla</span>' : ''}${o.id === ACTIVA ? '<span class="tag g">activa</span>' : ''}${o.base ? '<span class="tag">permanente</span>' : ''}</div>
       <small>${esc(o.tipo)}${o.fecha ? ' · ' + esc(o.fecha) : ''} · ${o.n} elementos</small></div>
-      ${esAdmin() ? `<button class="btn sec sm" onclick="borrarOp('${o.id}', ${esc(JSON.stringify(o.nombre))})">🗑</button>` : ''}</div>`).join('');
+      ${esAdmin() ? `<button class="btn sec sm roj" title="Borrar la operación" onclick="borrarOp('${o.id}', ${esc(JSON.stringify(o.nombre))})">${icono('trash')}</button>` : ''}</div>`).join('') + '</div>';
   }).catch(err => { $('opList').textContent = 'Error: ' + err.message; });
 }
 let baseSig = '';
@@ -621,9 +621,9 @@ window.exportarElemento = (id, capaId) => {
   }).catch(() => {});
   map.closePopup();
   const punto = f.geometry.type === 'Point';
-  modal(`<h3>📤 Exportar «${esc(f.properties.nombre || nombre)}»</h3>
+  modal(`<h3>Exportar «${esc(f.properties.nombre || nombre)}»</h3>
     <p class="muted">Elige el formato. Se abre el menú de compartir del móvil (WhatsApp, correo, Drive…) o, si el móvil no lo permite, se guarda en Descargas.</p>
-    ${punto ? `<button class="btn" onclick="enviarExport('texto')">📍 Coordenadas en texto (MGRS, UTM, lat-lon)</button>` : ''}
+    ${punto ? `<button class="btn" onclick="enviarExport('texto')">${icono('pin')}Coordenadas en texto (MGRS, UTM, lat-lon)</button>` : ''}
     <div class="exp-fmt">
       <button class="btn" onclick="enviarExport('kml')">KML</button>
       <button class="btn" id="expKmz" onclick="enviarExport('kmz')" disabled>KMZ…</button>

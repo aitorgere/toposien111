@@ -137,7 +137,7 @@ $('lOk').onclick = () => {
 
 /* ===================== Panel ===================== */
 function openPanel(tab) {
-  $('panel').hidden = false; $('btnMenu').textContent = '✕';
+  $('panel').hidden = false; $('btnMenu').innerHTML = icono('x');
   document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
   document.querySelectorAll('.tab').forEach(t => t.hidden = t.id !== tab);
   if (tab === 'tAbrir') listarOps();
@@ -145,10 +145,10 @@ function openPanel(tab) {
   if (tab === 'tCapas') renderCapList();
   if (tab === 'tPer') renderPersonal();
 }
-function cerrarPanel() { $('panel').hidden = true; $('btnMenu').textContent = '☰'; }
+function cerrarPanel() { $('panel').hidden = true; $('btnMenu').innerHTML = icono('menu'); }
 $('btnMenu').onclick = () => { $('panel').hidden ? openPanel('tOp') : cerrarPanel(); };
 $('btnCerrarPanel').onclick = cerrarPanel;
-new MutationObserver(() => { if ($('panel').hidden) $('btnMenu').textContent = '☰'; }).observe($('panel'), { attributes: true, attributeFilter: ['hidden'] });
+new MutationObserver(() => { if ($('panel').hidden) $('btnMenu').innerHTML = icono('menu'); }).observe($('panel'), { attributes: true, attributeFilter: ['hidden'] });
 document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => openPanel(b.dataset.tab));
 $('btnGuardar').onclick = () => guardar().catch(() => {});
 $('btnNueva').onclick = nueva;
@@ -326,7 +326,7 @@ async function descargar(b, zmax, sel, aunqueNoQuepa) {
     if (estimar(b, zmax, sel).mb + RESERVA_MB > libre) {
       const mb = await porBajar(b, zmax, sel);
       if (mb + RESERVA_MB > libre) {
-        modal(`<h3>⚠ No hay espacio para todo el mapa</h3><p>Faltan por bajar unos <b>${Math.round(mb)} MB</b> y a la app le quedan unos <b>${Math.round(libre)} MB</b> en este móvil.</p>
+        modal(`<h3>${icono('aviso')} No hay espacio para todo el mapa</h3><p>Faltan por bajar unos <b>${Math.round(mb)} MB</b> y a la app le quedan unos <b>${Math.round(libre)} MB</b> en este móvil.</p>
           <p class="muted">Reduce la zona o el detalle, o borra mapas que ya no necesites. Si bajas lo que quepa, primero va lo menos detallado de cada mapa.</p>
           <button class="btn" id="dOtra">Cambiar zona o detalle</button><button class="btn sec" id="dParte">Bajar lo que quepa</button><button class="btn sec" onclick="closeModal()">Cancelar</button>`);
         $('dOtra').onclick = dialogoDescarga;
@@ -345,7 +345,7 @@ async function descargar(b, zmax, sel, aunqueNoQuepa) {
   try { if (navigator.wakeLock) pantalla = await navigator.wakeLock.request('screen'); } catch (e) {}
   const total = estimar(b, zmax, sel).tot;
   descargaCancelada = false;
-  modal(`<h3>Descargando mapas…</h3><progress id="pBar" max="${total}" value="0" style="width:100%"></progress><p class="muted" id="pTxt">0 / ${total}</p>
+  modal(`<h3>Descargando mapas…</h3><progress id="pBar" max="${total}" value="0"></progress><p class="muted" id="pTxt">0 / ${total}</p>
     <p class="muted">Deja la app abierta hasta que termine (la pantalla se mantiene encendida). Si se corta, repítela: solo baja lo que falte.</p><button class="btn sec" id="pCancel">Cancelar</button>`);
   $('pCancel').onclick = () => { descargaCancelada = true; };
   const cache = await caches.open(TILE_CACHE), vistas = await caches.open(NAV_CACHE);
@@ -489,7 +489,7 @@ async function prepararOp() {
     if (libsFaltan > 0 || instalada === false) falta.push('parte de la propia app');
     if (falta.length || sinRed) {
       $('toast').classList.remove('show');
-      modal(`<h3>⚠ La operación no está lista del todo</h3>
+      modal(`<h3>${icono('aviso')} La operación no está lista del todo</h3>
         ${falta.length ? `<p>Falta por guardar en el móvil: <b>${esc(falta.join(', '))}</b>.</p>` : ''}
         <p>${sinRed ? 'No hay conexión: lo que ya estaba guardado se puede usar, pero no he podido comprobar si hay una versión más nueva.' : 'El resto sí está guardado.'} Repítelo con buena cobertura: solo bajará lo que falte.</p>
         <button class="btn" id="pOtra">Volver a intentarlo</button><button class="btn sec" onclick="closeModal()">Cerrar</button>`);

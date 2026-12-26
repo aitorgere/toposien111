@@ -116,6 +116,8 @@ function hace(t, ahora) {
   const min = Math.round(((ahora || Date.now()) - t) / 60000);
   return min < 1 ? 'ahora' : min < 60 ? `hace ${min} min` : min < 1440 ? `hace ${Math.round(min / 60)} h` : `hace ${Math.round(min / 1440)} d`;
 }
+/* Icono del juego que va en index.html (mismo trazo en toda la app); toma el color del texto que lo rodea */
+function icono(n) { return `<svg class="ic" aria-hidden="true"><use href="#i-${n}"/></svg>`; }
 function modal(html) { $('modalBox').innerHTML = html; $('modal').hidden = false; }
 function closeModal() { $('modal').hidden = true; }
 window.closeModal = closeModal;
@@ -394,6 +396,6 @@ function updateStatus() {
   const n = outbox.length;
   const min = ultSyncOk ? Math.floor((Date.now() - ultSyncOk) / 60000) : -1;
   const hace = min < 1 ? '' : ` · sinc. hace ${min < 60 ? min + ' min' : Math.floor(min / 60) + ' h'}`;
-  el.textContent = (online ? '' : '⚠ Sin conexión' + hace) + (n ? `${online ? '' : ' · '}⏳ ${n} pendiente${n > 1 ? 's' : ''}` : '');
+  el.innerHTML = (online ? '' : icono('aviso') + ' Sin conexión' + hace) + (n ? `${online ? '' : ' · '}${icono('reloj')} ${n} pendiente${n > 1 ? 's' : ''}` : '');
   el.hidden = online && !n;
 }

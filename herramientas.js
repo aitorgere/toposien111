@@ -5,33 +5,43 @@
   if (typeof L === 'undefined' || typeof map === 'undefined' || !map.pm) return;
 
   /* ---------- Estilos e iconos ---------- */
-  const svg = s => `url("data:image/svg+xml;utf8,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='#333' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'>${s}</svg>`)}")`;
+  const svg = s => `url("data:image/svg+xml;utf8,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='#2C2C2E' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'>${s}</svg>`)}")`;
   const css = document.createElement('style');
   css.textContent = `
-    .gis-ic-elipse { background-image: ${svg("<ellipse cx='12' cy='12' rx='9' ry='5.5' transform='rotate(-25 12 12)'/>")} !important; }
-    .gis-ic-mano { background-image: ${svg("<path d='M3 17c2-5 4-8 6-6s0 6 2 6 3-9 5-9 2 4 5 3'/>")} !important; }
-    .gis-ic-mdist { background-image: ${svg("<path d='M4 18L20 6'/><circle cx='4' cy='18' r='1.8' fill='#e11d48' stroke='#e11d48'/><circle cx='20' cy='6' r='1.8' fill='#e11d48' stroke='#e11d48'/><path d='M8 18h3M15 7l1 3'/>")} !important; }
-    .gis-ic-marea { background-image: ${svg("<path d='M4 7l7-3 9 6-4 10-11-2z' fill='rgba(225,29,72,.18)' stroke='#e11d48'/><text x='9' y='15' font-size='7' fill='#333' stroke='none' font-family='sans-serif'>m²</text>")} !important; }
-    .gis-ic-track { background-image: ${svg("<circle cx='5' cy='18' r='2' fill='#16a34a' stroke='#16a34a'/><circle cx='19' cy='6' r='2' fill='#e11d48' stroke='#e11d48'/><path d='M5 18c5 1 3-7 8-7s2-5 6-5'/>")} !important; }
-    .gis-ic-perfil { background-image: ${svg("<path d='M3 4v16h18'/><path d='M4 17l5-7 4 4 3-5 5 8' fill='rgba(124,45,18,.18)' stroke='#7c2d12'/>")} !important; }
-    .gis-ic-reja { background-image: ${svg("<rect x='3' y='3' width='18' height='18'/><path d='M9 3v18M15 3v18M3 9h18M3 15h18'/><rect x='9' y='9' width='6' height='6' fill='rgba(250,204,21,.7)' stroke='none'/>")} !important; }
+    .leaflet-pm-toolbar .leaflet-pm-icon-polyline { background-image: ${svg("<path d='M7 17L17 7'/><circle cx='5.5' cy='18.5' r='2'/><circle cx='18.5' cy='5.5' r='2'/>")} !important; }
+    .leaflet-pm-toolbar .leaflet-pm-icon-polygon { background-image: ${svg("<path d='M6 18L16 5l3 13z'/><circle cx='6' cy='18' r='1.8'/><circle cx='16' cy='5' r='1.8'/><circle cx='19' cy='18' r='1.8'/>")} !important; }
+    .leaflet-pm-toolbar .leaflet-pm-icon-rectangle { background-image: ${svg("<rect x='5' y='6' width='14' height='12'/>")} !important; }
+    .leaflet-pm-toolbar .leaflet-pm-icon-circle { background-image: ${svg("<circle cx='12' cy='12' r='7.5'/><circle cx='12' cy='12' r='1'/>")} !important; }
+    .leaflet-pm-toolbar .leaflet-pm-icon-marker { background-image: ${svg("<path d='M12 21s-7-6.2-7-11a7 7 0 0 1 14 0c0 4.8-7 11-7 11z'/><circle cx='12' cy='10' r='2.4'/>")} !important; }
+    .leaflet-pm-toolbar .leaflet-pm-icon-edit { background-image: ${svg("<path d='M5 6l9 3 5 9'/><rect x='3' y='4' width='4' height='4'/><rect x='12' y='7' width='4' height='4'/><rect x='17' y='16' width='4' height='4'/>")} !important; }
+    .leaflet-pm-toolbar .leaflet-pm-icon-drag { background-image: ${svg("<path d='M12 3v18M3 12h18M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3'/>")} !important; }
+    .leaflet-pm-toolbar .leaflet-pm-icon-delete { background-image: ${svg("<path d='M9 20h11M5 15l9-10 6 5.5L12 20H9z'/><path d='M10 9.5l6 5.5'/>")} !important; }
+    .leaflet-pm-toolbar .gis-ic-elipse { background-image: ${svg("<ellipse cx='12' cy='12' rx='9' ry='5.5'/>")} !important; }
+    .leaflet-pm-toolbar .gis-ic-mano { background-image: ${svg("<path d='M3 15c3-7 5-7 6-3s3 5 5 0 3-6 7-5'/>")} !important; }
+    .leaflet-pm-toolbar .gis-ic-reja { background-image: ${svg("<rect x='4' y='4' width='16' height='16'/><path d='M9.3 4v16M14.7 4v16M4 9.3h16M4 14.7h16'/>")} !important; }
+    .leaflet-pm-toolbar .gis-ic-track { background-image: ${svg("<circle cx='5' cy='18' r='2'/><circle cx='19' cy='6' r='2'/><path d='M7 18c5 0 2-6 6-6s2-6 4-6'/>")} !important; }
+    .leaflet-pm-toolbar .gis-ic-mdist { background-image: ${svg("<path d='M3 16L16 3l5 5L8 21z'/><path d='M7 12l2.5 2.5M10.5 8.5L12 10M14 5l2.5 2.5'/>")} !important; }
+    .leaflet-pm-toolbar .gis-ic-marea { background-image: ${svg("<path d='M4 7l7-3 9 6-4 10-11-2z'/><path d='M8.5 15.5l6-7'/>")} !important; }
+    .leaflet-pm-toolbar .gis-ic-perfil { background-image: ${svg("<path d='M3 4v16h18'/><path d='M5 16l4-6 4 4 3-5 4 6'/>")} !important; }
     .gis-ic-track.grabando { animation: gisBlink 1s steps(2) infinite; }
     @keyframes gisBlink { 50% { opacity: .35; } }
-    .leaflet-pm-toolbar .gis-ic-elipse, .leaflet-pm-toolbar .gis-ic-mano, .leaflet-pm-toolbar .gis-ic-mdist, .leaflet-pm-toolbar .gis-ic-marea, .leaflet-pm-toolbar .gis-ic-track, .leaflet-pm-toolbar .gis-ic-perfil, .leaflet-pm-toolbar .gis-ic-reja { background-size: 22px 22px; background-repeat: no-repeat; background-position: center; }
-    .leaflet-pm-toolbar.leaflet-pm-custom { margin-top: 14px; }
-    #herrBar { position: absolute; top: calc(84px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); z-index: 1050;
-      background: rgba(17,24,39,.92); color: #fff; border-radius: 10px; padding: 8px 10px; font-size: 14px; max-width: min(94vw, 520px);
-      box-shadow: 0 2px 10px rgba(0,0,0,.35); text-align: center; }
-    #herrBar .res { font: 700 16px/1.3 -apple-system, system-ui, sans-serif; }
-    #herrBar .sub { font-size: 12px; opacity: .85; }
-    #herrBar button { margin: 6px 3px 0; padding: 7px 11px; border: 0; border-radius: 7px; font-size: 13px; font-weight: 600; cursor: pointer; background: #e5e7eb; color: #111; }
-    #herrBar button.pri { background: #a3e635; }
-    #herrBar button.cruz { font-size: 15px; padding: 10px 16px; }
+    .leaflet-pm-toolbar .control-icon { background-repeat: no-repeat; background-position: center; }
+    #herrBar { position: absolute; top: calc(58px + env(safe-area-inset-top) + var(--sb)); left: 56px; right: 62px; margin: 0 auto; z-index: 1050; width: fit-content;
+      background: rgba(255,255,255,.98); color: var(--tinta); border-radius: 18px; padding: 12px 10px; font-size: 14px; max-width: 440px;
+      box-shadow: 0 6px 24px rgba(0,0,0,.24); text-align: center; }
+    #herrBar .res { font-size: 18px; line-height: 23px; font-weight: 700; letter-spacing: -.2px; font-variant-numeric: tabular-nums; }
+    #herrBar .res .rec { color: var(--rojo); } #herrBar .res .rec .ic { width: 16px; height: 16px; vertical-align: -2px; }
+    #herrBar .sub { font-size: 13px; line-height: 17px; color: var(--gris2); }
+    #herrBar button, #rejaBar button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 40px; margin: 8px 3px 0; padding: 8px 14px; border: 0; border-radius: 11px; font-size: 15px; font-weight: 600; cursor: pointer; background: var(--relleno); color: var(--azul); }
+    #herrBar button.pri, #rejaBar button.v { background: var(--azul); color: #fff; }
+    #herrBar button .ic { width: 18px; height: 18px; }
+    #herrBar button.cruz { min-height: 46px; font-size: 16px; padding: 10px 20px; }
+    #herrBar button:not(.cruz) { margin: 8px 1px 0; padding: 8px 9px; font-size: 14.5px; }
     #herrBar button:disabled { opacity: .45; }
     .gis-herr .leaflet-interactive { pointer-events: none !important; }
     .gis-herr, .gis-herr .leaflet-grab, .gis-herr .leaflet-interactive { cursor: crosshair !important; }
     .gis-mano { touch-action: none; }
-    .med-tip { background: #e11d48; color: #fff; border: 0; font-weight: 700; font-size: 12px; padding: 2px 6px; }
+    .med-tip { background: #e11d48; color: #fff; border: 0; border-radius: 8px; font-weight: 700; font-size: 12.5px; padding: 3px 8px; }
     .med-tip:before { display: none; }
   `;
   document.head.appendChild(css);
@@ -43,7 +53,7 @@
   const ROJO = '#e11d48';
   // En móvil el dedo tapa el punto: se marca con la cruz roja del centro del mapa
   const TACTIL = !!((window.matchMedia && matchMedia('(pointer: coarse)').matches) || L.Browser.mobile);
-  const BTN_CRUZ = '<button class="pri cruz" onclick="gisHerr.puntoCruz()">＋ Punto en la cruz</button>';
+  const BTN_CRUZ = '<button class="pri cruz" onclick="gisHerr.puntoCruz()">' + icono('plus') + 'Punto en la cruz</button>';
   const AYUDA_CRUZ = TACTIL ? 'Mueve el mapa hasta poner la cruz roja en el punto y pulsa «＋ Punto»' : 'Haz clic en el mapa (o usa la cruz roja del centro)';
   // La cruz roja se coloca exactamente en el centro real del mapa (en la app instalada en el móvil,
   // la barra de estado desplaza el mapa y el CSS dejaba la cruz unos píxeles por encima)
@@ -282,7 +292,7 @@
     const pts = cursor && mPts.length && cursor.distanceTo(mPts[mPts.length - 1]) > 0.5 ? mPts.concat([cursor]) : mPts;
     medLinea.setLatLngs(pts);
     const t = textoMed(pts, modo), min = modo === 'mdist' ? 2 : 3;
-    const titulo = modo === 'mdist' ? (modoPerfil ? '⛰ Perfil de elevación' : 'Medir distancia') : 'Medir área';
+    const titulo = modo === 'mdist' ? (modoPerfil ? icono('perfil') + ' Perfil de elevación' : 'Medir distancia') : 'Medir área';
     const fin = modoPerfil ? 'Ver perfil' : 'Terminar';
     const ayuda = !mPts.length ? (modoPerfil ? 'Marca el punto de inicio' : 'Marca el primer punto') : mPts.length < min ? (modoPerfil ? 'Marca el punto final' : 'Marca el siguiente punto') : `Añade puntos intermedios o pulsa ${fin}`;
     barra(`<div class="sub">${titulo}</div><div class="res">${t ? t.res : '—'}</div><div class="sub">${t && t.sub ? t.sub + ' · ' : ''}${ayuda}</div>
@@ -310,7 +320,7 @@
     map.doubleClickZoom.enable();
     map.getContainer().classList.remove('gis-herr');
     barra(`<div class="sub">${tipo === 'mdist' ? 'Distancia' : 'Área'}</div><div class="res">${t.res}</div>${t.sub && tipo === 'marea' ? `<div class="sub">${t.sub}</div>` : ''}
-      ${tipo === 'mdist' ? '<button class="pri" onclick="gisHerr.perfilUltimo()">⛰ Perfil</button>' : ''}
+      ${tipo === 'mdist' ? '<button class="pri" onclick="gisHerr.perfilUltimo()">' + icono('perfil') + 'Perfil</button>' : ''}
       <button class="${tipo === 'mdist' ? '' : 'pri'}" onclick="${eraPerfil ? 'gisHerr.perfil()' : `gisHerr.medir('${tipo}')`}">${eraPerfil ? 'Otro perfil' : 'Otra medición'}</button>
       <button onclick="gisHerr.cerrarMedidas()">Borrar mediciones</button>`);
     if (eraPerfil && window.gisElev) gisElev.perfil(pts, 'Perfil de elevación');
@@ -335,9 +345,9 @@
   function barraTrack() {
     if (modo) return;   // la barra la está usando otra herramienta; se vuelve a mostrar al acabar
     const espera = trkUltAcc != null && trkUltAcc > TRK_ACC_MAX ? ` · esperando GPS preciso (±${Math.round(trkUltAcc)} m)` : '';
-    barra(`<div class="res">● Grabando track</div><div class="sub">${trkPts.length} puntos · ${fmtLen(distPts(trkPts))} · ${fmtDur(Date.now() - trkT0)}${espera}</div>
+    barra(`<div class="res"><span class="rec">${icono('rec')}</span> Grabando track</div><div class="sub">${trkPts.length} puntos · ${fmtLen(distPts(trkPts))} · ${fmtDur(Date.now() - trkT0)}${espera}</div>
       <div class="sub">Deja la app abierta: la pantalla se queda encendida mientras graba</div>
-      <button class="pri" onclick="gisHerr.pararTrack()">■ Parar y guardar</button>
+      <button class="pri" onclick="gisHerr.pararTrack()">${icono('stop')}Parar y guardar</button>
       <button onclick="gisHerr.cancelarTrack()">Cancelar</button>`);
   }
   let trkGuardadoN = 0;
@@ -409,7 +419,7 @@
     }
     window.__ultimoGPX = { nombre: (l.feature && l.feature.properties.nombre) || 'track', gpx: buildGPX(pts, (l.feature && l.feature.properties.nombre) || 'Track') };
     barra(`<div class="res">Track guardado ✓</div><div class="sub">${pts.length} puntos · ${fmtLen(distPts(pts))}</div>
-      <button class="pri" onclick="gisHerr.descargarGPX()">⬇ Descargar GPX</button>
+      <button class="pri" onclick="gisHerr.descargarGPX()">${icono('download')}Descargar GPX</button>
       <button onclick="gisHerr.cerrarBarra()">Cerrar</button>`);
   }
   function pararTrack() {

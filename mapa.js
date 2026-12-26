@@ -369,25 +369,25 @@ function openPopup(l, at) {
   rows += coordTable(ll);
   const id = L.stamp(l);
   let btns = '';
-  if (kind === 'main' && puedeEditar()) btns = `<button class="btn" onclick="editFeature(${id})">Editar datos</button><button class="btn del" onclick="deleteFeature(${id})">Borrar</button>`;
+  if (kind === 'main' && puedeEditar()) btns = `<button class="btn" onclick="editFeature(${id})">${icono('edit')}Editar datos</button><button class="btn del" onclick="deleteFeature(${id})">${icono('trash')}Borrar</button>`;
   if (kind === 'base') btns = '<div class="muted">Elemento de la capa permanente.</div>';
   if (kind === 'borr') btns = `<div class="muted">Solo lo ves tú. Solicita publicarlo para que lo vea toda la operación.</div>
-    <button class="btn" onclick="publicarBorr(${id})">📤 Solicitar publicar</button><button class="btn sec" onclick="editBorr(${id})">Editar datos</button>
-    <button class="btn sec" onclick="formaBorr(${id})">${l.pm && l.pm.enabled() ? 'Terminar forma' : 'Editar forma'}</button><button class="btn del" onclick="delBorr(${id})">Borrar</button>`;
+    <button class="btn pri" onclick="publicarBorr(${id})">${icono('send')}Solicitar publicar</button><button class="btn sec" onclick="editBorr(${id})">${icono('edit')}Editar datos</button>
+    <button class="btn sec" onclick="formaBorr(${id})">${icono('nodes')}${l.pm && l.pm.enabled() ? 'Terminar forma' : 'Editar forma'}</button><button class="btn del" onclick="delBorr(${id})">${icono('trash')}Borrar</button>`;
   if (kind === 'prop' && l._prop) {
-    if (esAdmin()) btns = `<button class="btn" onclick="aceptarProp('${l._prop.id}')">Aceptar</button><button class="btn del" onclick="quitarProp('${l._prop.id}', 'Rechazar')">Rechazar</button>`;
-    else if (ME && l._prop.autor === ME.usuario) btns = `<button class="btn del" onclick="quitarProp('${l._prop.id}', 'Retirar')">Retirar mi propuesta</button>`;
+    if (esAdmin()) btns = `<button class="btn pri" onclick="aceptarProp('${l._prop.id}')">${icono('check')}Aceptar</button><button class="btn del" onclick="quitarProp('${l._prop.id}', 'Rechazar')">${icono('x')}Rechazar</button>`;
+    else if (ME && l._prop.autor === ME.usuario) btns = `<button class="btn del" onclick="quitarProp('${l._prop.id}', 'Retirar')">${icono('undo')}Retirar mi propuesta</button>`;
   }
-  const exp = `<button class="btn" style="background:#065f46" onclick="exportarElemento(${id})">📤 Exportar</button>`;   // KML, KMZ, GPX…
+  const exp = `<button class="btn" onclick="exportarElemento(${id})">${icono('export')}Exportar</button>`;   // KML, KMZ, GPX…
   if (k === 'punto') btns = irAHtml(ll) + exp + btns;
   if (k === 'area') btns = exp + btns;
   if (p.reja && window.gisReja) btns = gisReja.botonesPopup(l) + btns;
-  if (k === 'linea') btns = `<button class="btn" style="background:#7c2d12" onclick="perfilDe(${id})">⛰ Perfil</button>` + exp + btns;
-  const _pop = L.popup({ maxWidth: 320 }).setLatLng(ll).setContent(`<div class="pop"><b>${esc(p.nombre || '(sin nombre)')}</b><table>${rows}</table>${fotosHtml(p.fotos)}${btns}</div>`).openOn(map);
+  if (k === 'linea') btns = `<button class="btn" onclick="perfilDe(${id})">${icono('perfil')}Perfil</button>` + exp + btns;
+  const _pop = L.popup({ maxWidth: 320 }).setLatLng(ll).setContent(`<div class="pop"><b>${esc(p.nombre || '(sin nombre)')}</b><table>${rows}</table>${fotosHtml(p.fotos)}<div class="acc">${btns}</div></div>`).openOn(map);
   cargarThumbs(_pop.getElement());
 }
 function irAHtml(ll) {
-  return `<a class="btn" style="background:#1d4ed8" href="https://www.google.com/maps/dir/?api=1&destination=${ll.lat.toFixed(6)},${ll.lng.toFixed(6)}&travelmode=driving" target="_blank" rel="noopener">🧭 Ir a</a>`;
+  return `<a class="btn pri" href="https://www.google.com/maps/dir/?api=1&destination=${ll.lat.toFixed(6)},${ll.lng.toFixed(6)}&travelmode=driving" target="_blank" rel="noopener">${icono('nav')}Ir a</a>`;
 }
 
 /* ===================== Alta / edición de elementos ===================== */
@@ -399,17 +399,17 @@ function featureForm(l, isNew, isProp) {
   const esBorr = isProp === 'borr'; if (esBorr) isProp = false;
   modal(`<h3>${isProp ? 'Nueva propuesta' : esBorr ? (isNew ? 'Nuevo dibujo (solo tuyo)' : 'Editar dibujo') : isNew ? 'Nuevo elemento' : 'Editar elemento'}</h3><div class="muted">${esc(med)}</div>
     ${isProp ? '<p class="muted">Se enviará al jefe de sección. Si la acepta, pasará al mapa de todos.</p>' : ''}${esBorr && isNew ? '<p class="muted">Se queda en tu móvil. Para que lo vea toda la operación, tócalo y pulsa «Solicitar publicar».</p>' : ''}
-    <label>Tipo</label><select id="fCat">${opts}</select>
-    <label>Nombre</label><input type="text" id="fNom" value="${esc(p.nombre || '')}" placeholder="Ej.: Sector 2 · Balsa La Jarosa · LD pista norte">
-    <label>Unidad asignada</label><select id="fUni">${uopts}</select>
-    <label>Notas</label><textarea id="fNot" placeholder="Cometido, medios, horarios, accesos…">${esc(p.notas || '')}</textarea>
+    <div class="grupo"><div class="fila"><label>Tipo</label><select id="fCat">${opts}</select></div>
+    <div class="fila alta"><label>Nombre</label><input type="text" id="fNom" value="${esc(p.nombre || '')}" placeholder="Ej.: Sector 2 · Balsa La Jarosa · LD pista norte"></div>
+    <div class="fila"><label>Unidad asignada</label><select id="fUni">${uopts}</select></div>
+    <div class="fila alta"><label>Notas</label><textarea id="fNot" placeholder="Cometido, medios, horarios, accesos…">${esc(p.notas || '')}</textarea></div></div>
     <label>Fotos</label><div id="fFotos" class="fotos"></div>
-    <button type="button" class="btn sec" id="fAddFoto">📷 Añadir foto</button>
-    <div style="margin-top:12px"><button class="btn" id="fOk">${isProp ? 'Enviar propuesta' : isNew ? 'Añadir' : 'Guardar'}</button><button class="btn sec" id="fNo">Cancelar</button></div>`);
+    <button type="button" class="btn sec" id="fAddFoto">${icono('camera')}Añadir foto</button>
+    <div class="pie"><button class="btn" id="fOk">${isProp ? 'Enviar propuesta' : isNew ? 'Añadir' : 'Guardar'}</button><button class="btn sec" id="fNo">Cancelar</button></div>`);
   const renderFotos = () => {
     const box = $('fFotos'); if (!box) return;
     if (p.fotos) p.fotos = p.fotos.filter(fotoIdOk);
-    box.innerHTML = (p.fotos || []).length ? p.fotos.map((id, i) => `<span class="fwrap"><img class="fthumb" data-foto="${esc(id)}" onclick="verFoto('${esc(id)}')"><button type="button" class="fdel" data-i="${i}">✕</button></span>`).join('') : '<span class="muted">Sin fotos</span>';
+    box.innerHTML = (p.fotos || []).length ? p.fotos.map((id, i) => `<span class="fwrap"><img class="fthumb" data-foto="${esc(id)}" onclick="verFoto('${esc(id)}')"><button type="button" class="fdel" data-i="${i}" title="Quitar la foto">${icono('x')}</button></span>`).join('') : '<span class="muted">Sin fotos</span>';
     cargarThumbs(box);
     box.querySelectorAll('.fdel').forEach(b => b.onclick = () => { p.fotos.splice(+b.dataset.i, 1); renderFotos(); });
   };
@@ -497,6 +497,7 @@ function rowHtml(l, fn) {
   return `<div class="row"><span class="sw" style="background:${c.c}"></span><div class="t" onclick="${fn}(${L.stamp(l)})"><div>${esc(p.nombre || '(sin nombre)')}</div>
     <small>${esc(c.n)}${p.unidad && p.unidad !== '—' ? ' · ' + esc(p.unidad) : ''}${m ? ' · ' + m : ''}${l._prop ? ' · de ' + esc(l._prop.nombre) : ''}</small></div></div>`;
 }
+const grupoHtml = (ls, fn) => ls.length ? '<div class="grupo">' + ls.map(l => rowHtml(l, fn)).join('') + '</div>' : '';
 /* Búsqueda en la lista: nombre, tipo, unidad, notas y cualquier otro dato del elemento; sin tildes ni mayúsculas. */
 const normTxt = t => String(t == null ? '' : t).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 function coincide(l, q) {
@@ -518,15 +519,15 @@ function renderList() {
   items.sort((a, b) => order.indexOf(a.feature.properties.cat) - order.indexOf(b.feature.properties.cat) || (a.feature.properties.nombre || '').localeCompare(b.feature.properties.nombre || ''));
   elPrimero = items[0] ? ['zoomTo', L.stamp(items[0])] : borrs[0] ? ['zoomBorr', L.stamp(borrs[0])] : props[0] ? ['zoomProp', L.stamp(props[0])] : null;
   let html = '';
-  if (q) html = `<p class="muted">${items.length + borrs.length + props.length ? `Encontrados: ${items.length + borrs.length + props.length}` : 'Nada coincide con la búsqueda'}</p>` + items.map(l => rowHtml(l, 'zoomTo')).join('');
+  if (q) html = `<p class="muted">${items.length + borrs.length + props.length ? `Encontrados: ${items.length + borrs.length + props.length}` : 'Nada coincide con la búsqueda'}</p>` + grupoHtml(items, 'zoomTo');
   else if (!items.length) html = `<p class="muted">${puedeEditar() ? 'Aún no hay elementos. Usa la barra de dibujo de la izquierda del mapa.' : 'Esta operación no tiene elementos todavía.'}</p>`;
   else {
     const byU = {};
     items.forEach(l => { const u = l.feature.properties.unidad || '—'; byU[u] = (byU[u] || 0) + 1; });
-    html = '<p class="muted">' + Object.entries(byU).map(([u, n]) => `${u === '—' ? 'Sin asignar' : esc(u)}: ${n}`).join(' · ') + '</p>' + items.map(l => rowHtml(l, 'zoomTo')).join('');
+    html = '<p class="muted">' + Object.entries(byU).map(([u, n]) => `${u === '—' ? 'Sin asignar' : esc(u)}: ${n}`).join(' · ') + '</p>' + grupoHtml(items, 'zoomTo');
   }
-  if (borrs.length) html += `<h4>Mis dibujos sin publicar (${borrs.length})</h4>` + borrs.map(l => rowHtml(l, 'zoomBorr')).join('');
-  if (props.length) html += `<h4>${esAdmin() ? 'Solicitudes de publicación' : 'Mis solicitudes pendientes'} (${props.length})</h4>` + props.map(l => rowHtml(l, 'zoomProp')).join('');
+  if (borrs.length) html += `<h4>Mis dibujos sin publicar (${borrs.length})</h4>` + grupoHtml(borrs, 'zoomBorr');
+  if (props.length) html += `<h4>${esAdmin() ? 'Solicitudes de publicación' : 'Mis solicitudes pendientes'} (${props.length})</h4>` + grupoHtml(props, 'zoomProp');
   $('elList').innerHTML = html;
   const b = $('elBuscar'); if (b) b.hidden = !total && !borrs.length && !props.length && !q;
 }

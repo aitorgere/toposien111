@@ -272,27 +272,28 @@
   /* ======================= Perfil de elevación ======================= */
   const css = document.createElement('style');
   css.textContent = `
-    .rel-ley { background: rgba(255,255,255,.93); padding: 4px 8px 3px; border-radius: 6px; font: 11px/1.25 -apple-system, system-ui, sans-serif;
-      box-shadow: 0 1px 4px rgba(0,0,0,.3); cursor: pointer; width: 160px; user-select: none; }
-    .rel-ley .rl-t { font-weight: 700; } .rel-ley .rl-t span { font-weight: 400; color: #666; float: right; }
-    .rel-ley .rl-bar { height: 9px; border-radius: 4px; margin: 3px 0 2px; border: 1px solid rgba(0,0,0,.15); }
-    .rel-ley .rl-l { display: flex; justify-content: space-between; color: #333; }
-    #perfilBox { position: fixed; left: 0; right: 0; bottom: 0; z-index: 1060; background: #fff; box-shadow: 0 -2px 14px rgba(0,0,0,.35);
-      border-radius: 12px 12px 0 0; padding: 8px 10px calc(8px + env(safe-area-inset-bottom)); font-size: 13px; }
-    @media (min-width: 900px) { #perfilBox { left: auto; right: 12px; bottom: 12px; width: 600px; border-radius: 12px; } }
+    .rel-ley { background: var(--flota); padding: 8px 12px 6px; border-radius: 12px; font: 12px/16px var(--letra); color: var(--tinta);
+      box-shadow: var(--sombra); cursor: pointer; width: 168px; user-select: none; -webkit-user-select: none; font-variant-numeric: tabular-nums; }
+    .rel-ley .rl-t { font-weight: 600; } .rel-ley .rl-t span { font-weight: 400; color: var(--gris); float: right; }
+    .rel-ley .rl-bar { height: 8px; border-radius: 4px; margin: 4px 0 3px; }
+    .rel-ley .rl-l { display: flex; justify-content: space-between; color: var(--gris2); }
+    #perfilBox { position: fixed; left: 0; right: 0; bottom: 0; z-index: 1060; background: #fff; box-shadow: 0 -4px 24px rgba(0,0,0,.22);
+      border-radius: 20px 20px 0 0; padding: 14px 16px calc(12px + env(safe-area-inset-bottom)); font-size: 13px; }
+    @media (min-width: 900px) { #perfilBox { left: auto; right: 12px; bottom: 12px; width: 600px; border-radius: 20px; } }
     #perfilBox .ph { display: flex; align-items: center; gap: 8px; }
-    #perfilBox .ph b { flex: 1; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    #perfilBox .ph button { border: 0; background: #e5e7eb; border-radius: 6px; min-width: 34px; height: 30px; font-size: 15px; cursor: pointer; }
-    #pfStats { display: flex; flex-wrap: wrap; gap: 2px 12px; font-size: 12.5px; color: #444; margin: 4px 0 2px; }
-    #pfStats b { color: #111; }
+    #perfilBox .ph b { flex: 1; min-width: 0; font-size: 19px; line-height: 24px; letter-spacing: -.3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    #perfilBox .ph button { display: flex; align-items: center; justify-content: center; border: 0; background: var(--relleno); color: var(--azul); border-radius: 17px; min-width: 34px; height: 34px; padding: 0 8px; font-size: 13px; font-weight: 600; cursor: pointer; }
+    #perfilBox .ph button .ic { width: 17px; height: 17px; stroke-width: 2.2; } #perfilBox #pfCsv { padding: 0 12px; } #perfilBox #pfX { color: var(--gris2); background: #E9E9EE; }
+    #pfStats { display: flex; flex-wrap: wrap; gap: 3px 14px; font-size: 13px; line-height: 17px; color: var(--gris); margin: 6px 0 4px; font-variant-numeric: tabular-nums; }
+    #pfStats b { color: var(--tinta); font-weight: 600; }
     #pfSvg { width: 100%; height: 160px; display: block; touch-action: none; user-select: none; }
-    #pfInfo { font-size: 12.5px; color: #333; min-height: 18px; text-align: center; font-variant-numeric: tabular-nums; }
+    #pfInfo { font-size: 13px; line-height: 18px; color: var(--gris2); min-height: 18px; text-align: center; font-variant-numeric: tabular-nums; }
     .pf-dot { width: 14px; height: 14px; border-radius: 50%; background: #e11d48; border: 3px solid #fff; box-shadow: 0 1px 5px rgba(0,0,0,.5); }`;
   document.head.appendChild(css);
 
   const caja = document.createElement('div');
   caja.id = 'perfilBox'; caja.hidden = true;
-  caja.innerHTML = `<div class="ph"><b id="pfTit">Perfil de elevación</b><button id="pfZoom" title="Encuadrar en el mapa">⤢</button><button id="pfCsv" title="Descargar datos (CSV)">CSV</button><button id="pfX" title="Cerrar">✕</button></div>
+  caja.innerHTML = `<div class="ph"><b id="pfTit">Perfil de elevación</b><button id="pfZoom" title="Encuadrar en el mapa">${icono('encuadrar')}</button><button id="pfCsv" title="Descargar datos (CSV)">CSV</button><button id="pfX" title="Cerrar">${icono('x')}</button></div>
     <div id="pfStats"></div><svg id="pfSvg"></svg><div id="pfInfo"></div>`;
   document.body.appendChild(caja);
   L.DomEvent.disableClickPropagation(caja); L.DomEvent.disableScrollPropagation(caja);
@@ -426,7 +427,7 @@
     const n = Math.max(60, Math.min(600, Math.round(tot / 8) + 1));
     const den = densificar(lls, n), latM = lls[0].lat * Math.PI / 180;
     const zPref = Math.max(10, Math.min(ZMAX, Math.ceil(Math.log2(156543.034 * Math.cos(latM) / Math.max(1, den.tot / (n - 1) / 2)))));
-    caja.hidden = false; $p('pfTit').textContent = '⛰ ' + (nombre || 'Perfil de elevación');
+    caja.hidden = false; $p('pfTit').textContent = nombre || 'Perfil de elevación';
     $p('pfStats').textContent = ''; $p('pfSvg').innerHTML = ''; $p('pfInfo').textContent = 'Calculando el perfil…';
     capaPerfil.clearLayers(); marcaPf = null; capaPerfil.addTo(map);
     L.polyline(lls, { color: '#fff', weight: 7, opacity: .9, interactive: false, pmIgnore: true }).addTo(capaPerfil);
@@ -444,7 +445,7 @@
       <span>Mín <b>${Math.round(st.mn)} m</b></span><span>Máx <b>${Math.round(st.mx)} m</b></span><span>Pendiente máx. <b>${st.pmax.toFixed(0)} %</b></span>
       <span>Media <b>${((st.fin - st.ini) / Math.max(1, den.tot) * 100).toFixed(1)} %</b></span>`;
     pintarGrafico();
-    $p('pfInfo').innerHTML = huecos ? `<span style="color:#b45309">⚠ Sin datos en parte del recorrido (${Math.round(huecos / h.length * 100)} %): se ha interpolado</span>`
+    $p('pfInfo').innerHTML = huecos ? `<span style="color:#A3410A">${icono('aviso')} Sin datos en parte del recorrido (${Math.round(huecos / h.length * 100)} %): se ha interpolado</span>`
       : 'Desliza el dedo sobre el gráfico para ver cada punto en el mapa';
     encuadrar();
   }

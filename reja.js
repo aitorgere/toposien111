@@ -15,14 +15,14 @@
     .reja-lbl.osc { text-shadow: 0 0 3px #000, 0 0 3px #000, 0 0 2px #000; }
     .reja-cel { font-weight: 700; opacity: .8; }
     .reja-nom { font-size: 12px; font-weight: 600; }
-    #rejaBar { position: fixed; left: 50%; bottom: 64px; transform: translateX(-50%); z-index: 1500; background: #111; color: #fff;
-      border-radius: 10px; padding: 8px 10px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: center;
-      max-width: 94vw; font: 14px -apple-system, system-ui, sans-serif; box-shadow: 0 4px 16px rgba(0,0,0,.35); }
-    #rejaBar button { border: 0; border-radius: 7px; padding: 7px 10px; font: 600 13px -apple-system, system-ui, sans-serif; cursor: pointer; }
-    #rejaBar .v { background: #2563eb; color: #fff; } #rejaBar .c { background: #444; color: #fff; }
-    .reja-dims { display: flex; gap: 10px; } .reja-dims > div { flex: 1; }
-    .reja-casilla { font-size: 20px; font-weight: 800; letter-spacing: .5px; }
-    .reja-ir { display: flex; gap: 6px; margin: 6px 0; } .reja-ir input { flex: 1; min-width: 0; text-transform: uppercase; }`;
+    #rejaBar { position: fixed; left: 50%; bottom: 82px; transform: translateX(-50%); z-index: 1500; background: rgba(255,255,255,.98); color: var(--tinta);
+      border-radius: 18px; padding: 10px 14px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: center; width: max-content;
+      max-width: calc(100vw - 20px); font-size: 15px; box-shadow: 0 6px 24px rgba(0,0,0,.24); }
+    #rejaBar button { margin: 0; }
+    .reja-dims { display: flex; gap: 10px; } .reja-dims > div { flex: 1; min-width: 0; }
+    .reja-casilla { font-size: 21px; line-height: 26px; font-weight: 700; padding: 2px 40px 0 0; }
+    .reja-ir { display: flex; gap: 8px; } .reja-ir input { flex: 1; min-width: 0; text-transform: uppercase; }
+    .reja-ir input::placeholder { text-transform: none; } .leaflet-container .reja-ir .btn { flex: none; min-height: 44px; border-radius: 10px; color: #fff; }`;
   document.head.appendChild(css);
 
   const colNombre = i => LETRAS[i] || ('C' + (i + 1));
@@ -211,7 +211,7 @@
   }
   function popupCasilla(l, ll, txt) {
     L.popup({ maxWidth: 300 }).setLatLng(ll).setContent(`<div class="pop"><div class="reja-casilla">Casilla ${esc(txt)}</div>
-      <div class="muted">${esc(nombreReja(l))}</div><table>${coordTable(ll).replace(filaFicha(ll), '')}</table>${irAHtml(ll)}</div>`).openOn(map);
+      <div class="muted">${esc(nombreReja(l))}</div><table>${coordTable(ll).replace(filaFicha(ll), '')}</table><div class="acc">${irAHtml(ll)}</div></div>`).openOn(map);
   }
 
   /* ---------- Tocar dentro de un enrejillado: dice en qué casilla estás ---------- */
@@ -243,8 +243,8 @@
   function botonesPopup(l) {
     const id = L.stamp(l), editable = (l._kind === 'main' && puedeEditar()) || l._kind === 'borr';
     return `<div class="reja-ir"><input type="text" id="rejaIr" placeholder="Casilla (ej. C4)" maxlength="4" autocomplete="off"
-      onkeydown="if(event.key==='Enter')gisReja.irDesdeFicha(${id})"><button class="btn" style="width:auto;margin:0" onclick="gisReja.irDesdeFicha(${id})">Ir</button></div>` +
-      (editable ? `<button class="btn sec" onclick="gisReja.editar(${id})">▦ Cambiar cuadrícula</button>` : '');
+      onkeydown="if(event.key==='Enter')gisReja.irDesdeFicha(${id})"><button class="btn" onclick="gisReja.irDesdeFicha(${id})">Ir</button></div>` +
+      (editable ? `<button class="btn sec" onclick="gisReja.editar(${id})">${icono('grid')}Cambiar cuadrícula</button>` : '');
   }
   function capaPorId(id) { let r = null; [drawn, borrGroup, propGroup, baseGroup].forEach(g => { if (!r && g) r = g.getLayer(id); }); return r; }
 
@@ -309,7 +309,7 @@
     sel = { pts: [], destino: destino || null };
     map.getContainer().style.cursor = 'crosshair';
     map.on('click', clickSel); map.on('mousemove', moverSel);
-    barra(`<span>▦ Toca una <b>esquina</b> del área</span><button class="v" id="rjVista">Usar lo que se ve</button><button class="c" id="rjNo">Cancelar</button>`);
+    barra(`<span>${icono('grid')} Toca una <b>esquina</b> del área</span><button class="v" id="rjVista">Usar lo que se ve</button><button class="c" id="rjNo">Cancelar</button>`);
     $('rjNo').onclick = limpiarSel;
     $('rjVista').onclick = () => {
       const v = map.getBounds(), d = destino;
